@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(jotter VERSION 0.3.0 LANGUAGES CXX)
+project(jotter VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,9 @@ install(TARGETS jotter RUNTIME DESTINATION bin)
 if(UNIX)
   install(FILES data/jotter.desktop DESTINATION share/applications)
   install(FILES data/jotter.svg DESTINATION share/icons/hicolor/scalable/apps)
+  # Jotter's licence, and those of what it is shipped with.
+  install(FILES LICENSE THIRD-PARTY.md DESTINATION share/licenses/jotter)
+  install(DIRECTORY licenses/ DESTINATION share/licenses/jotter/licenses)
   # The text faces are inside the program; their licences go along with it.
   install(DIRECTORY data/fonts/ DESTINATION share/licenses/jotter/fonts
           FILES_MATCHING PATTERN "OFL.txt" PATTERN "LICENSE.md")

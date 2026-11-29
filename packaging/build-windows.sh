@@ -29,6 +29,12 @@ cp $QT/plugins/iconengines/qsvgicon.dll $APP/iconengines/
 x86_64-w64-mingw32-strip $APP/jotter.exe $APP/libKF5SyntaxHighlighting.dll \
     $APP/libgcc_s_seh-1.dll $APP/libstdc++-6.dll $APP/libwinpthread-1.dll
 
+# Jotter's licence, and those of what it is shipped with.
+mkdir -p $APP/share/licenses/licenses
+cp $SRC/LICENSE $APP/LICENSE.txt
+cp $SRC/THIRD-PARTY.md $APP/share/licenses/
+cp $SRC/licenses/*.txt $APP/share/licenses/licenses/
+
 # The text faces are inside jotter.exe; their licences go along with it.
 for licence in $SRC/data/fonts/*/OFL.txt $SRC/data/fonts/*/LICENSE.md; do
     mkdir -p "$APP/share/licenses/fonts/$(basename "$(dirname "$licence")")"

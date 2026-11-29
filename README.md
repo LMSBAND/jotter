@@ -252,3 +252,19 @@ Opening a document never runs anything; outputs are stored in the file.
 | `packaging/` | the AppImage build, and the Windows installer (`packaging/windows/`) |
 | `data/icons/` | Breeze icons (LGPL), used where the desktop's theme lacks one |
 | `data/fonts/` | the text faces, built into the program; each folder has its licence (SIL Open Font License) |
+
+## Licence
+
+Jotter is under the Anarchist Open-Source Commitment (AOSC) v0.3: free for
+people, cooperatives, small businesses, nonprofits, schools, researchers and
+public agencies; companies that are publicly traded, valued at a billion
+dollars or more, or managing ten billion or more may use it only by releasing
+what they build on it under the same terms and saying publicly that they use
+it. The whole of it is in [`LICENSE`](LICENSE).
+
+That is Jotter's own source. What it is shipped with (Qt, Python, the fonts and
+the rest) stays under its own licences, listed in
+[`THIRD-PARTY.md`](THIRD-PARTY.md), and the small PDF helper
+(`src/pdfhelper.cpp`) is under the MIT licence. Contributions are taken under
+the [Developer Certificate of Origin](https://developercertificate.org)
+(`git commit -s`), as the licence asks.
