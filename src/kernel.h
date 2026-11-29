@@ -13,6 +13,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QQueue>
+#include <QTimer>
 #include <QVector>
 #include <functional>
 
@@ -49,6 +50,14 @@ public:
     void setEnvironment(const QMap<QString, QString> &vars);
     static QMap<QString, QString> parseEnvironment(const QString &text);    // "NAME=value" lines
 
+    // A cell has nobody at its keyboard, so a tool that stops for a password
+    // (sudo, ssh, steamcmd) gets none and fails. With this on, a one-shot cell
+    // reads from a terminal Jotter holds the other end of; when the tool turns
+    // the echo off to take a password, passwordWanted() says so and
+    // answerPassword() types it in. (Does nothing on Windows.)
+    void setPasswordPrompt(bool on) { m_passwordPrompt = on; }
+    void answerPassword(const QString &password);
+
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.
     void run(const QString &info, const QString &code, const QString &cwd, const QString &figdir, Done done);
@@ -61,6 +70,8 @@ public:
 
 signals:
     void stateChanged(const QString &state);
+    void aboutToRun();                              // a cell was handed over: the last moment to set what it runs with
+    void passwordWanted(const QString &prompt);     // the line the tool asked with; answerPassword() or interrupt()
 
 private:
     struct Job {
@@ -78,6 +89,7 @@ private:
     void send(const QJsonObject &msg);
     void stopPython();
     void readPython();
+    void watchTerminal();
 
     QString m_state = QStringLiteral("off");
     QQueue<Job *> m_queue;
@@ -86,6 +98,12 @@ private:
     QProcess *m_py = nullptr;       // the kernel process
     QString m_pyCwd;
     QProcess *m_once = nullptr;     // a one-shot process
+    QByteArray m_onceOut;           // what it has printed so far
+    QByteArray m_said;              // the last of that, and of what it wrote to its terminal (a question, mostly)
+    bool m_passwordPrompt = false;
+    int m_tty = -1;                 // our end of its terminal, while it has one
+    int m_hidden = 0;               // how many looks in a row found that terminal's echo off
+    QTimer m_watch;
     QByteArray m_buf;
     QTextDecoder *m_decoder = nullptr;
     int m_seq = 0;

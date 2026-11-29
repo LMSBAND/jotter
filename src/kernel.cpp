@@ -18,6 +18,11 @@
 #include <csignal>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#else
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
 #endif
 
 // The worker script is compiled in as a Qt resource (data/resources.qrc).
@@ -117,6 +122,68 @@ QString decodeOutput(const QByteArray &bytes)
 {
     return QString::fromUtf8(bytes);
 }
+
+// A process that reads from a terminal of its own, which is also the one
+// /dev/tty names for it and its children. What it prints still comes through
+// the pipe, so tools go on seeing that nobody is watching (no colours, no pager).
+class TerminalProcess : public QProcess
+{
+public:
+    explicit TerminalProcess(QObject *parent) : QProcess(parent)
+    {
+        m_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (m_master < 0)
+            return;
+        const char *name = nullptr;
+        if (::grantpt(m_master) == 0 && ::unlockpt(m_master) == 0 && (name = ::ptsname(m_master)))
+            m_slave = ::open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (m_slave < 0) {
+            ::close(m_master);
+            m_master = -1;
+            return;
+        }
+        ::fcntl(m_master, F_SETFL, ::fcntl(m_master, F_GETFL) | O_NONBLOCK);
+        struct termios t;
+        if (::tcgetattr(m_slave, &t) == 0) {
+            t.c_oflag &= ~tcflag_t(ONLCR);      // a line ends the way it does in the pipe
+            ::tcsetattr(m_slave, TCSANOW, &t);
+        }
+    }
+    ~TerminalProcess() override
+    {
+        if (m_master >= 0) {
+            ::close(m_slave);
+            ::close(m_master);      // hangs up on whatever the cell left running
+        }
+    }
+    int master() const { return m_master; }
+
+protected:
+    void setupChildProcess() override
+    {
+        if (m_master < 0)
+            return;
+        ::setsid();
+        ::ioctl(m_slave, TIOCSCTTY, 0);
+        ::dup2(m_slave, STDIN_FILENO);
+    }
+
+private:
+    int m_master = -1, m_slave = -1;
+};
+
+// Whatever is waiting to be read from our end of a terminal.
+QByteArray readTerminal(int fd)
+{
+    QByteArray all;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n <= 0)
+            return all;
+        all.append(buf, int(n));
+    }
+}
 #endif
 
 // A Lean cell inside a Lake project should see the project's imports.
@@ -142,7 +209,11 @@ void Kernel::Job::add(const QString &s, Item::Type type)
         items.append(Item{type, s});
 }
 
-Kernel::Kernel(QObject *parent) : QObject(parent) {}
+Kernel::Kernel(QObject *parent) : QObject(parent)
+{
+    m_watch.setInterval(150);
+    connect(&m_watch, &QTimer::timeout, this, &Kernel::watchTerminal);
+}
 
 QString bundledPython()
 {
@@ -254,6 +325,7 @@ QMap<QString, QString> Kernel::parseEnvironment(const QString &text)
 void Kernel::run(const QString &info, const QString &code, const QString &cwd, const QString &figdir, Done done)
 {
     m_queue.enqueue(new Job{info, code, cwd, figdir, std::move(done), {}, QString()});
+    emit aboutToRun();
     pump();
 }
 
@@ -482,8 +554,29 @@ void Kernel::runOnce(Job *job)
 #endif
     command.replace("{file}", shellQuote(src)).replace("{out}", shellQuote(out)).replace("{exe}", shellQuote(exe));
 
-    QProcess *p = m_once = new QProcess(this);
+    QProcess *p = nullptr;
+    m_onceOut.clear();
+    m_said.clear();
+    m_tty = -1;
+    m_hidden = 0;
+#ifndef Q_OS_WIN
+    if (m_passwordPrompt) {
+        auto *t = new TerminalProcess(this);
+        m_tty = t->master();
+        p = t;
+    }
+#endif
+    if (!p)
+        p = new QProcess(this);
+    m_once = p;
     p->setProcessChannelMode(QProcess::MergedChannels);
+    connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
+        if (p != m_once)
+            return;
+        const QByteArray printed = p->readAllStandardOutput();
+        m_onceOut += printed;
+        m_said = (m_said + printed).right(400);
+    });
     p->setWorkingDirectory(cwd);
     if (!m_env.isEmpty()) {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -500,7 +593,7 @@ void Kernel::runOnce(Job *job)
         if (!job)
             return;
         const bool ok = status == QProcess::NormalExit && code == 0;
-        const QString printed = decodeOutput(p->readAllStandardOutput());
+        const QString printed = decodeOutput(m_onceOut + p->readAllStandardOutput());
         if (!printed.trimmed().isEmpty())
             job->add(printed, ok ? Item::Text : Item::Error);
         QFile pic(out);
@@ -532,8 +625,47 @@ void Kernel::runOnce(Job *job)
     p->start("cmd.exe", QStringList());
 #else
     p->start("sh", {"-c", command});
+    if (m_tty >= 0)
+        m_watch.start();
 #endif
     p->closeWriteChannel();
+}
+
+// A tool that is about to read a password turns its terminal's echo off and
+// leaves line editing on (an editor or a pager turns both off). Seen twice
+// running, so that the line it asks with has had time to arrive.
+void Kernel::watchTerminal()
+{
+#ifndef Q_OS_WIN
+    if (!m_once || m_tty < 0) {
+        m_watch.stop();
+        return;
+    }
+    m_said = (m_said + readTerminal(m_tty)).right(400);
+    struct termios t;
+    if (::tcgetattr(m_tty, &t) != 0 || (t.c_lflag & ECHO) || !(t.c_lflag & ICANON)) {
+        m_hidden = 0;
+        return;
+    }
+    if (++m_hidden != 2)
+        return;
+    static const QRegularExpression escapes(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
+    const QString seen = decodeOutput(m_said).remove(escapes).trimmed();
+    emit passwordWanted(seen.section('\n', -1).trimmed());
+#endif
+}
+
+void Kernel::answerPassword(const QString &password)
+{
+#ifndef Q_OS_WIN
+    if (!m_once || m_tty < 0 || m_hidden < 2)       // it stopped asking
+        return;
+    const QByteArray line = password.toLocal8Bit() + '\n';
+    if (::write(m_tty, line.constData(), size_t(line.size())) < 0)
+        m_hidden = 0;
+#else
+    Q_UNUSED(password);
+#endif
 }
 
 }  // namespace jot

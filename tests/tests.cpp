@@ -6,6 +6,7 @@
 #include "exporter.h"
 #include "history.h"
 #include "kernel.h"
+#include "vault.h"
 #include "mainwindow.h"
 #include "markdown.h"
 #include "mathtex.h"
@@ -14,6 +15,7 @@
 #include "storyboard.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QAbstractTextDocumentLayout>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -618,6 +620,30 @@ static void test_kernel()
     CHECK_EQ(text(base + 4), QString("None\n"));
     CHECK(!results.value(base + 5).ok && text(base + 5).contains("no such table: t"));
     results.remove(base, results.size() - base);
+
+#ifndef Q_OS_WIN
+    // a tool that turns the echo off to read a password: the kernel says what it asked, and types the answer in
+    QStringList asked;
+    QObject::connect(&k, &Kernel::passwordWanted, [&](const QString &prompt) {
+        asked << prompt;
+        k.answerPassword("s3 cret");
+    });
+    const QString ask = "stty -echo; printf 'pass \\033[1mword\\033[0m: '; read x; stty echo; echo; echo \"got $x\"; "
+                        "[ -t 1 ] || echo piped";
+    run(shell, ask);                // nobody to ask: the read finds no input
+    CHECK(wait(base + 1));
+    k.setPasswordPrompt(true);
+    run(shell, ask);
+    run(shell, "printf 'again: ' > /dev/tty; stty -echo; read x; echo \"$x\"");
+    CHECK(wait(base + 3));
+    k.setPasswordPrompt(false);
+    CHECK(text(base).contains("got \n") && asked.size() == 2);
+    CHECK_EQ(asked.value(0), QString("pass word:"));
+    CHECK(text(base + 1).endsWith("got s3 cret\npiped\n"));
+    CHECK_EQ(asked.value(1), QString("again:"));
+    CHECK_EQ(text(base + 2), QString("s3 cret\n"));     // what it wrote to the terminal was the question, not output
+    results.remove(base, results.size() - base);
+#endif
 
     // unicode, and a kernel that dies mid-cell
     run("python", QString::fromUtf8("print('h\xC3\xA9llo \xE2\x9C\x93')"));
@@ -1567,13 +1593,93 @@ static void test_window()
                 return;
             shown = true;
             dialog->findChild<QPlainTextEdit *>()->setPlainText("JOTTER_KEY=abc");
+            dialog->findChild<QCheckBox *>()->setChecked(true);
             dialog->accept();
         });
         variables->trigger();
         CHECK(shown);
         CHECK_EQ(QSettings().value("env").toString(), QString("JOTTER_KEY=abc"));
+        CHECK(QSettings().value("passwordPrompt").toBool());
         CHECK_EQ(ed->toMarkdown(), want);
         QSettings().remove("env");
+        QSettings().remove("passwordPrompt");
+    }
+
+    // ...and under a password: sealed in the settings, which nobody else may read, and asked for before they are shown
+    if (variables) {
+        QString text;
+        QElapsedTimer sealing;
+        sealing.start();
+        const QByteArray sealed = seal("JOTTER_KEY=abc", "open sesame");
+        std::printf("  sealing takes %d ms\n", int(sealing.elapsed()));
+        CHECK(unseal(sealed, "open sesame", &text) && text == "JOTTER_KEY=abc");
+        CHECK(!unseal(sealed, "open sesame!", &text) && !unseal(sealed, QString(), &text) && !unseal("JOTTER_KEY=abc", "open sesame", &text));
+        QByteArray changed = QByteArray::fromBase64(sealed);
+        CHECK(!changed.contains("JOTTER") && sealed != seal("JOTTER_KEY=abc", "open sesame"));
+        changed[changed.size() - 40] = char(changed[changed.size() - 40] ^ 1);
+        CHECK(!unseal(changed.toBase64(), "open sesame", &text));
+        {
+            QSettings s;
+            s.setValue("envSealed", QString::fromLatin1(sealed));
+        }
+        int asked = 0;
+        QString shown;
+        std::function<void()> answer = [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            if (auto *box = dialog->findChild<QPlainTextEdit *>()) {
+                shown = box->toPlainText();
+                box->setPlainText("JOTTER_KEY=xyz");
+                dialog->accept();
+                return;
+            }
+            dialog->findChild<QLineEdit *>()->setText(asked++ == 0 ? "sesame" : "open sesame");     // wrong the first time
+            QTimer::singleShot(300, answer);
+            dialog->accept();
+        };
+        QTimer::singleShot(300, answer);
+        variables->trigger();
+        CHECK(asked == 2);
+        CHECK_EQ(shown, QString("JOTTER_KEY=abc"));
+        {
+            QSettings s;
+            CHECK(!s.contains("env"));
+            CHECK(unseal(s.value("envSealed").toString().toLatin1(), "open sesame", &text) && text == "JOTTER_KEY=xyz");
+#ifndef Q_OS_WIN
+            CHECK(!(QFile::permissions(s.fileName()) & (QFile::ReadGroup | QFile::ReadOther | QFile::WriteGroup | QFile::WriteOther)));
+#endif
+        }
+        CHECK_EQ(ed->toMarkdown(), want);
+#ifndef Q_OS_WIN
+        // another window: asked when its first cell is run, and not again
+        {
+            MainWindow other;
+            other.show();
+            auto *page = other.findChild<Editor *>();
+            int times = 0;
+            QTimer::singleShot(300, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog)
+                    return;
+                ++times;
+                dialog->findChild<QLineEdit *>()->setText("open sesame");
+                dialog->accept();
+            });
+            QElapsedTimer timer;
+            for (int i = 0; i < 2; ++i) {
+                page->insertCell("echo \"[$JOTTER_KEY]\"", "sh", true);
+                timer.start();
+                while (page->cellBusy() && timer.elapsed() < 30000)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            }
+            CHECK(times == 1);
+            CHECK(page->toMarkdown().count("[xyz]") == 2);
+            page->document()->setModified(false);
+            other.close();
+        }
+#endif
+        QSettings().remove("envSealed");
     }
 
     // the list of shortcuts down the left side: made from the menus, hidden and shown from View
@@ -2190,9 +2296,9 @@ static void test_file_cells()
     CHECK(t.tidy());
 
     // the right click: both for a file of text, the folder alone for anything else, neither for a word
-    auto menuAt = [&](const QTextCursor &c, const QString &pick) {
+    auto menuAt = [&](Editor &ed, const QTextCursor &c, const QString &pick) {
         QStringList offered;
-        const QPoint p = t.ed.cursorRect(c).center();
+        const QPoint p = ed.cursorRect(c).center();
         QTimer::singleShot(200, [&] {
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
             if (!menu)
@@ -2207,20 +2313,107 @@ static void test_file_cells()
                 chosen->trigger();
             menu->close();
         });
-        QContextMenuEvent event(QContextMenuEvent::Mouse, p, t.ed.viewport()->mapToGlobal(p));
-        QApplication::sendEvent(t.ed.viewport(), &event);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, p, ed.viewport()->mapToGlobal(p));
+        QApplication::sendEvent(ed.viewport(), &event);
         return offered;
     };
-    QStringList offered = menuAt(at(1, "plot.py", 3), QString());
+    QStringList offered = menuAt(t.ed, at(1, "plot.py", 3), QString());
     CHECK(offered.contains("Load plot.py in a Cell") && offered.contains("Open Containing Folder"));
-    offered = menuAt(at(1, "blob.bin", 3), QString());
-    CHECK(!offered.join('|').contains("in a Cell") && offered.contains("Open Containing Folder"));
-    offered = menuAt(at(1, "sub .", 1), QString());
+    QStringList wanted;
+    QObject::connect(&t.ed, &Editor::editRequested, [&](const QString &path) { wanted << path; });
+    offered = menuAt(t.ed, at(1, "q.sql", 2), "Edit q.sql in Jotter");
+    CHECK(offered.contains("Edit q.sql in Jotter"));
+    CHECK_EQ(wanted.join('|'), here + "/sub/q.sql");
+    offered = menuAt(t.ed, at(1, "blob.bin", 3), QString());
+    CHECK(!offered.join('|').contains("in a Cell") && !offered.join('|').contains("in Jotter") && offered.contains("Open Containing Folder"));
+    offered = menuAt(t.ed, at(1, "sub .", 1), QString());
     CHECK(!offered.join('|').contains("in a Cell") && offered.contains("Open Folder"));
-    offered = menuAt(at(1, "python", 3), QString());
+    offered = menuAt(t.ed, at(1, "python", 3), QString());
     CHECK(!offered.isEmpty() && !offered.join('|').contains("Folder"));
-    menuAt(at(1, "q.sql", 2), "Load q.sql in a Cell");
+    menuAt(t.ed, at(1, "q.sql", 2), "Load q.sql in a Cell");
     CHECK(t.md().endsWith("```sql\nselect 1;\n```\n"));
+
+    // after "cd" in a shell cell a name means what it means there; and with text picked out, the name it ends in
+    {
+        Typist u;
+        u.ed.loadMarkdown("```bash\ncd sub && cat ./q.sql plot.py\ncd '" + here + "'; cd nowhere\nls plot.py q.sql\n```\n\n```python\ncd sub; q.sql\n```\n",
+                          dir.path() + "/doc.md");
+        auto in = [&](int block, const QString &text) {
+            const QTextBlock b = u.ed.document()->findBlockByNumber(block);
+            QTextCursor c(b);
+            c.setPosition(b.position() + b.text().indexOf(text) + 1);
+            return c;
+        };
+        CHECK_EQ(u.ed.fileAt(in(0, "q.sql")), here + "/sub/q.sql");
+        CHECK_EQ(u.ed.fileAt(in(0, "plot.py")), here + "/plot.py");         // not there: where the document is, then
+        CHECK_EQ(u.ed.fileAt(in(0, "sub")), here + "/sub");
+        CHECK_EQ(u.ed.fileAt(in(2, "plot.py")), here + "/plot.py");
+        CHECK_EQ(u.ed.fileAt(in(2, "q.sql")), QString());                   // back out of sub by then
+        CHECK_EQ(u.ed.fileAt(in(3, "q.sql")), QString());                   // "cd" is a shell's word
+        QTextCursor line = in(0, "cd");
+        line.movePosition(QTextCursor::StartOfBlock);
+        line.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        u.ed.setTextCursor(line);
+        CHECK(menuAt(u.ed, in(0, "cd"), QString()).contains("Edit plot.py in Jotter"));
+        line.setPosition(line.selectionStart());
+        line.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 21);     // ...as far as ./q.sql
+        u.ed.setTextCursor(line);
+        CHECK(menuAt(u.ed, in(0, "cd"), QString()).contains("Edit q.sql in Jotter"));
+    }
+
+    // in a window, a file that is not a document: one cell, and saving writes the file that cell is
+    auto read = [&](const QString &name) {
+        QFile f(dir.path() + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>");
+    };
+    const QByteArray script = "#!/bin/sh\n# not a heading\nif true; then\n\techo '*x*' \\\n\t  \"```\"\nfi\n```\n";
+    CHECK(write("run.sh", script) && write("win.ini", "a=1\r\nb=2\r\n") && write("tool", "#!/usr/bin/env python3\nprint(1)\n")
+          && write("notes", "# Title\n"));
+    QFile::setPermissions(dir.path() + "/run.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    struct Opened { QString lang, code; int cells; };
+    auto edit = [&](const QString &name, const QString &after, const QString &typed) {
+        MainWindow w;
+        w.resize(1100, 900);
+        w.show();
+        w.activateWindow();
+        CHECK(QTest::qWaitForWindowActive(&w));
+        w.open(dir.path() + "/" + name);
+        auto *ed = w.findChild<Editor *>();
+        const QVector<QTextBlock> heads = cellHeads(ed->document());
+        Opened o{QString(), QString(), heads.size()};
+        if (!heads.isEmpty())
+            cellSource(heads.first(), &o.lang, &o.code);
+        if (!typed.isEmpty()) {
+            for (QTextBlock b = ed->document()->firstBlock(); b.isValid(); b = b.next()) {
+                if (b.text() != after)
+                    continue;
+                QTextCursor c(b);
+                c.movePosition(QTextCursor::EndOfBlock);
+                ed->setTextCursor(c);
+                break;
+            }
+            ed->setFocus();
+            QTest::keyClicks(ed, typed);
+            CHECK(w.isWindowModified());
+            QTest::keyClick(ed, Qt::Key_S, Qt::ControlModifier);
+            CHECK(!w.isWindowModified());
+        }
+        w.close();
+        return o;
+    };
+    Opened o = edit("run.sh", "fi", " # done");
+    CHECK(o.cells == 1 && o.lang == "bash");
+    CHECK_EQ(o.code + "\n", QString::fromUtf8(script));
+    CHECK_EQ(QString::fromUtf8(read("run.sh")), QString::fromUtf8(script).replace("fi\n", "fi # done\n"));
+    CHECK(QFileInfo(dir.path() + "/run.sh").isExecutable());
+    CHECK(!QFile::exists(dir.path() + "/.run.history") && !QFile::exists(dir.path() + "/run.assets"));
+    o = edit("win.ini", "b=2", "0");
+    CHECK(o.cells == 1 && o.lang == "ini" && o.code == "a=1\nb=2");
+    CHECK_EQ(QString::fromUtf8(read("win.ini")), QString("a=1\r\nb=20\r\n"));
+    o = edit("tool", QString(), QString());
+    CHECK(o.cells == 1 && o.lang == "python");
+    o = edit("notes", QString(), QString());       // no suffix and no "#!": a document, as ever
+    CHECK(o.cells == 0);
 }
 
 // Every save is kept, beside the document; Undo and Redo go through the saves when nothing typed is left.
@@ -2395,6 +2588,32 @@ static void test_history()
     w.open(old);
     undo();
     CHECK_EQ(ed->toMarkdown(), QString("written long ago\n"));
+
+    // File > Reload from Disk: the file as something else has left it; what was typed here and not saved is a save, to go back to
+    QAction *reload = nullptr;
+    for (QAction *a : w.findChildren<QAction *>())
+        if (a->text() == "Re&load from Disk")
+            reload = a;
+    CHECK(reload);
+    if (reload) {
+        w.open(path);
+        const int saves = History(path).count();
+        CHECK(write(path, "from elsewhere\n\nand more\n"));
+        reload->trigger();
+        CHECK_EQ(ed->toMarkdown(), QString("from elsewhere\n\nand more\n"));
+        CHECK(!w.isWindowModified() && History(path).count() == saves);         // nothing typed: nothing to keep
+        ed->moveCursor(QTextCursor::End);
+        QTest::keyClicks(ed, " of mine");
+        CHECK(write(path, "theirs\n"));
+        reload->trigger();
+        CHECK_EQ(ed->toMarkdown(), QString("theirs\n"));
+        CHECK(!w.isWindowModified());
+        CHECK_EQ(QString::fromUtf8(read(path)), QString("theirs\n"));            // reading it writes nothing
+        undo();
+        CHECK_EQ(ed->toMarkdown(), QString("from elsewhere\n\nand more of mine\n"));
+        redo();
+        CHECK_EQ(ed->toMarkdown(), QString("theirs\n"));
+    }
     ed->document()->setModified(false);             // (nothing to ask about when the window closes)
 }
 

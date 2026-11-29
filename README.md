@@ -91,10 +91,22 @@ tables say, and names its code uses. Tab takes the first offer, the arrows and
 Enter pick another, Esc puts the list away. Nothing comes from outside the
 document.
 
+File > Reload from Disk (F5, and the last button of the toolbar) shows the
+document as its file is now, for when another program has written it: an
+assistant editing the same file, a script, a sync. Changes on the page that
+were not saved are kept as one of the document's saves first, so Undo goes back
+to them, and the file is not written.
+
 A right click on a file's name in a cell, or in what a cell printed, offers to
-load that file in a cell of its own (below, in the file's language) and to open
-the folder it is in. Names mean what they mean to the cell: they start from the
-folder the document is in.
+load that file in a cell of its own (below, in the file's language), to edit it
+in Jotter (a window of its own), and to open the folder it is in. Names mean
+what they mean to the cell: they start from the folder the document is in, or
+after a `cd` in a shell cell from the folder that went to. With text selected,
+the offer is for the name the selection ends in.
+
+A file that is not a document (a script, a configuration: anything but `.md`
+and `.txt`) opens as one cell. Saving writes that cell's text as the file, and
+nothing else that is on the page; the cell runs like any other.
 
 Every save is kept. With nothing typed left to undo, Ctrl+Z goes back to the
 save before, and on to the one before that; Redo comes forward again.
@@ -118,6 +130,15 @@ in the document as a `sql` cell, which it runs.
 Cell > Environment Variables holds `NAME=value` lines that every cell finds in
 its environment, in any language. They are kept in Jotter's settings on this
 computer, not in the document, so a password or a key stays out of the file.
+The settings file is readable by you alone. Set a Password there seals the
+variables in it as well: Jotter then asks for that password once in each
+window, when a cell is first run or the variables are opened, and a copy of the
+file is of no use to anyone without it. Nothing gets them back if the password
+is forgotten.
+A cell has nobody at its keyboard, so a tool that stops for a password (`sudo`,
+`ssh`, `steamcmd`) fails; the tick box under the variables has Jotter ask for
+it in a window instead and hand it to the tool (not on Windows, and not from a
+Python cell). Cancel there stops the cell.
 
 Help > Check for Updates asks GitHub whether a newer release is out. The
 Windows installer and the AppImage then fetch it and put it in their own place;

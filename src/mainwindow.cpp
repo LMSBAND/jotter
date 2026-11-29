@@ -6,10 +6,13 @@
 #include "markdown.h"
 #include "render.h"
 #include "storyboard.h"
+#include "vault.h"
 
 #include <QAbstractItemView>
+#include <QAbstractTextDocumentLayout>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -23,6 +26,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -37,6 +41,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
@@ -216,6 +221,9 @@ MainWindow::MainWindow()
     connect(m_editor, &Editor::status, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
     connect(m_editor, &Editor::zoomRequested, this, &MainWindow::zoomBy);
     connect(m_editor, &Editor::filesDropped, this, &MainWindow::dropped);
+    connect(m_editor, &Editor::editRequested, this, [](const QString &path) {
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
+    });
     connect(m_editor, &Editor::pastEdits, this, &MainWindow::throughSaves);
     connect(m_editor->document(), &QTextDocument::contentsChanged, &m_wordTimer, QOverload<>::of(&QTimer::start));
     connect(m_editor, &QTextEdit::selectionChanged, &m_wordTimer, QOverload<>::of(&QTimer::start));
@@ -315,6 +323,8 @@ void MainWindow::buildUi()
     m_recent = file->addMenu(icon("document-open-recent"), tr("Open &Recent"));
     connect(m_recent, &QMenu::aboutToShow, this, &MainWindow::fillRecent);
     add(file, tr("&Import…"), "document-import", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_O), [this] { importDialog(); });
+    QAction *reload = add(file, tr("Re&load from Disk"), "view-refresh", QKeySequence(Qt::Key_F5), [this] { this->reload(); });
+    reload->setToolTip(tr("Reload from disk: the document as its file is now (F5)"));
     file->addSeparator();
     add(file, tr("&Save"), "document-save", QKeySequence::Save, [this] { save(); });
     add(file, tr("Save &As…"), "document-save-as", QKeySequence::SaveAs, [this] { saveAs(); });
@@ -483,6 +493,8 @@ void MainWindow::buildUi()
     bar->addAction(m_hideAll);
     if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(m_hideAll)))
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);      // this one says what it does
+    bar->addSeparator();
+    bar->addAction(reload);
 
     // shortcuts: every menu entry that has a key, listed down the left side
     m_shortcuts = new QDockWidget(tr("Shortcuts"), this);
@@ -593,6 +605,27 @@ void MainWindow::buildUi()
     connect(m_editor->kernel(), &Kernel::stateChanged, this, [this](const QString &state) {
         m_kernel->setText(state == "busy" ? tr("Python: running…") : state == "idle" ? tr("Python: ready") : QString());
     });
+    // Variables under a password are asked for when the first cell is run, once.
+    connect(m_editor->kernel(), &Kernel::aboutToRun, this, [this] {
+        if (m_envAsked || !m_envPassword.isEmpty() || !m_settings.contains("envSealed"))
+            return;
+        m_envAsked = true;
+        QString text;
+        if (openEnvironment(&text, false))
+            m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(text));
+        else
+            statusBar()->showMessage(tr("Cells run without the environment variables: Cell > Environment Variables takes the password."), 10000);
+    });
+    // Cell > Environment Variables has the tick box for this.
+    connect(m_editor->kernel(), &Kernel::passwordWanted, this, [this](const QString &prompt) {
+        bool ok = false;
+        const QString password = QInputDialog::getText(this, tr("Jotter"), prompt.isEmpty() ? tr("The running cell asks for a password:") : prompt,
+                                                       QLineEdit::Password, QString(), &ok);
+        if (ok)
+            m_editor->kernel()->answerPassword(password);
+        else
+            m_editor->kernel()->interrupt();
+    });
     addStoryboard(view);
 }
 
@@ -647,7 +680,11 @@ void MainWindow::applySettings()
     m_editor->applyTheme();
     m_editor->renderer()->setSpellCheck(m_settings.value("spell", true).toBool());
     m_editor->kernel()->python = m_settings.value("python").toString();     // empty: Jotter chooses
-    m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(m_settings.value("env").toString()));
+    if (!m_settings.contains("envSealed"))      // (under a password: given to the cells once that is known)
+        m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(m_settings.value("env").toString()));
+    if (m_settings.contains("envSealed") || m_settings.contains("env"))
+        QFile::setPermissions(m_settings.fileName(), QFile::ReadOwner | QFile::WriteOwner);     // nobody else's to read
+    m_editor->kernel()->setPasswordPrompt(m_settings.value("passwordPrompt").toBool());
     m_dark->setChecked(th.dark);
     m_spell->setChecked(m_editor->renderer()->spellCheck());
 }
@@ -719,20 +756,53 @@ void MainWindow::newWindow()
     QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
 }
 
+// A file that is not a document is a program (or a configuration, or any other
+// text in a notation of its own), and reading it as Markdown would wreck it.
+// It is shown as one cell, and saving writes that cell's text as the file.
+// This is the cell's language, or "" for a document.
+static QString programLanguage(const QString &path, const QString &text)
+{
+    static const QSet<QString> documents = {"md", "markdown", "mdown", "mkd", "txt", "text"};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (documents.contains(suffix))
+        return QString();
+    if (!suffix.isEmpty())
+        return Editor::fileLanguage(path);
+    // no suffix: a script's first line says what runs it (#!/usr/bin/env python3)
+    static const QRegularExpression shebang(QStringLiteral(R"(^#!\s*(?:\S*/)?(?:env\s+(?:-\S+\s+)*)?(?:\S*/)?([A-Za-z+]+))"));
+    return shebang.match(text).captured(1).toLower();
+}
+
 void MainWindow::open(const QString &path)
 {
     QString text = blank();
     QFile file(path);
+    QString code;
     if (file.exists()) {
         if (!file.open(QIODevice::ReadOnly)) {
             QMessageBox::warning(this, tr("Jotter"), tr("Could not open %1:\n%2").arg(path, file.errorString()));
             return;
         }
-        text = QString::fromUtf8(file.readAll());
+        text = code = QString::fromUtf8(file.readAll());
+    }
+    m_program = programLanguage(path, code);
+    if (!m_program.isEmpty()) {
+        m_crlf = code.contains("\r\n");
+        code.replace("\r\n", "\n");
+        while (code.endsWith('\n'))
+            code.chop(1);
+        text.clear();
     }
     m_path = QFileInfo(path).absoluteFilePath();
     m_shown.clear();
     m_editor->loadMarkdown(text, m_path);
+    if (!m_program.isEmpty()) {
+        // Typed in, not read as Markdown: that would make spaces of the tabs a line starts with.
+        m_editor->insertCell(code, m_program);
+        m_editor->moveCursor(QTextCursor::Start);
+        m_editor->document()->clearUndoRedoStacks();
+        m_editor->document()->setModified(false);
+    }
     if (file.exists())
         addRecent(m_path);
     updateTitle();
@@ -792,10 +862,38 @@ void MainWindow::dropped(const QStringList &paths)
         m_editor->importFile(path);
 }
 
+// A program: the file is its cell's text, and nothing else that is on the page.
+bool MainWindow::saveProgram()
+{
+    const QVector<QTextBlock> heads = cellHeads(m_editor->document());
+    const QString name = QFileInfo(m_path).fileName();
+    if (heads.isEmpty()) {
+        QMessageBox::warning(this, tr("Jotter"), tr("%1 is saved from its cell, and there is no cell on the page.").arg(name));
+        return false;
+    }
+    QString info, code;
+    cellSource(heads.first(), &info, &code);
+    code += '\n';
+    if (m_crlf)
+        code.replace("\n", "\r\n");
+    QSaveFile file(m_path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(code.toUtf8()) < 0 || !file.commit()) {
+        QMessageBox::warning(this, tr("Jotter"), tr("Could not save %1:\n%2").arg(m_path, file.errorString()));
+        return false;
+    }
+    m_editor->document()->setModified(false);
+    clearRecovery();
+    addRecent(m_path);
+    statusBar()->showMessage(tr("Saved"), 2500);
+    return true;
+}
+
 bool MainWindow::save()
 {
     if (m_path.isEmpty())
         return saveAs();
+    if (!m_program.isEmpty())
+        return saveProgram();
     QString error;
     if (!m_editor->save(m_path, &error)) {
         QMessageBox::warning(this, tr("Jotter"), tr("Could not save %1:\n%2").arg(m_path, error));
@@ -807,6 +905,42 @@ bool MainWindow::save()
     addRecent(m_path);
     statusBar()->showMessage(tr("Saved"), 2500);
     return true;
+}
+
+// File > Reload from Disk: the document as its file is now, for when something
+// else has written it (another program, an assistant working on the same
+// file). Changes on the page that were not saved are not lost to it: they
+// become one of the document's saves first, which Undo then goes back to, and
+// the file itself is left as it was found. (A program has no saves: there it asks.)
+void MainWindow::reload()
+{
+    if (m_path.isEmpty() || !QFile::exists(m_path)) {
+        statusBar()->showMessage(tr("This document has no file to read it from again."), 5000);
+        return;
+    }
+    if (m_editor->cellBusy()) {
+        statusBar()->showMessage(tr("A cell is running: reload when it is done."), 5000);
+        return;
+    }
+    bool kept = false;
+    if (m_editor->document()->isModified()) {
+        if (m_program.isEmpty()) {
+            keepFound();
+            kept = !keep().isEmpty();
+        }
+        if (!kept && QMessageBox::warning(this, tr("Jotter"), tr("Reloading %1 throws away the changes made here.").arg(QFileInfo(m_path).fileName()),
+                                          QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
+            return;
+    }
+    clearRecovery();        // (of the page that is being left)
+    const int scroll = m_editor->verticalScrollBar()->value(), position = m_editor->textCursor().position();
+    open(m_path);
+    QTextCursor c(m_editor->document());
+    c.setPosition(qMin(position, m_editor->document()->characterCount() - 1));
+    m_editor->setTextCursor(c);
+    m_editor->document()->documentLayout()->documentSize();     // (laid out to the end, so that the bar can go where it was)
+    m_editor->verticalScrollBar()->setValue(scroll);
+    statusBar()->showMessage(kept ? tr("Reloaded. What was on the page is kept: Undo goes back to it.") : tr("Reloaded"), 8000);
 }
 
 // The page as it is: its text, and the picture files that text refers to.
@@ -896,10 +1030,11 @@ void MainWindow::throughSaves(bool back)
 bool MainWindow::saveAs()
 {
     const QString dir = m_path.isEmpty() ? m_settings.value("dir", QDir::homePath()).toString() + "/" + documentTitle() + ".md" : m_path;
-    QString path = QFileDialog::getSaveFileName(this, tr("Save As"), dir, tr("Markdown (*.md)"));
+    const bool program = !m_program.isEmpty();
+    QString path = QFileDialog::getSaveFileName(this, tr("Save As"), dir, program ? tr("All files (*)") : tr("Markdown (*.md)"));
     if (path.isEmpty())
         return false;
-    if (QFileInfo(path).suffix().isEmpty())
+    if (!program && QFileInfo(path).suffix().isEmpty())
         path += ".md";
     clearRecovery();        // it is filed under the old name
     m_settings.setValue("dir", QFileInfo(path).absolutePath());
@@ -1353,14 +1488,75 @@ void MainWindow::checkForUpdates()
 
 // Passwords, keys, which database: things cells need and a document should not
 // carry. They live in Jotter's settings and reach every cell as environment
-// variables.
+// variables. That file is the user's alone to read, and with a password set
+// what is in it is sealed (vault.h): "envSealed" in place of "env".
+
+// The variables' text, which takes the password if there is one: asked for
+// until it is right or given up. With mayForget the way out of a forgotten
+// password is offered, which is to start again with none of them.
+bool MainWindow::openEnvironment(QString *text, bool mayForget)
+{
+    m_settings.sync();      // another window may have changed them
+    const QByteArray sealed = m_settings.value("envSealed").toString().toLatin1();
+    if (sealed.isEmpty()) {
+        m_envPassword.clear();
+        *text = m_settings.value("env").toString();
+        return true;
+    }
+    if (!m_envPassword.isEmpty() && unseal(sealed, m_envPassword, text))
+        return true;
+    QString note = tr("The environment variables are kept under a password.");
+    for (;;) {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Environment Variables"));
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(note, &dialog));
+        auto *edit = new QLineEdit(&dialog);
+        edit->setEchoMode(QLineEdit::Password);
+        layout->addWidget(edit);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        bool forget = false;
+        if (mayForget) {
+            QPushButton *button = buttons->addButton(tr("Forgotten…"), QDialogButtonBox::ResetRole);
+            connect(button, &QPushButton::clicked, &dialog, [&] {
+                forget = QMessageBox::warning(&dialog, tr("Jotter"), tr("Without the password the variables cannot be read by anyone. "
+                                                                         "Throw them away and start again with none?"),
+                                              QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard;
+                if (forget)
+                    dialog.reject();
+            });
+        }
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        const bool given = dialog.exec() == QDialog::Accepted;
+        if (forget) {
+            m_settings.remove("envSealed");
+            m_envPassword.clear();
+            text->clear();
+            return true;
+        }
+        if (!given)
+            return false;
+        if (unseal(sealed, edit->text(), text)) {
+            m_envPassword = edit->text();
+            return true;
+        }
+        note = tr("That is not the password.");
+    }
+}
+
 void MainWindow::editEnvironment()
 {
+    QString text;
+    if (!openEnvironment(&text, true))
+        return;
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Environment Variables"));
     auto *layout = new QVBoxLayout(&dialog);
     auto *label = new QLabel(tr("One NAME=value per line. Every cell can read them, in any language. They are kept "
-                                "in Jotter's settings on this computer, not in the document.\n"
+                                "in Jotter's settings on this computer, not in the document; with a password set, "
+                                "sealed, so that the file tells nothing without it.\n"
                                 "DATABASE names the SQLite file that sql cells use."), &dialog);
     label->setWordWrap(true);
     layout->addWidget(label);
@@ -1368,18 +1564,67 @@ void MainWindow::editEnvironment()
     edit->setFont(m_editor->theme.monoFont());      // as in the formula box
     edit->setLineWrapMode(QPlainTextEdit::NoWrap);
     edit->setPlaceholderText("API_KEY=...\nDATABASE=shop.db");
-    m_settings.sync();      // another window may have changed them
-    edit->setPlainText(m_settings.value("env").toString());
+    edit->setPlainText(text);
     layout->addWidget(edit);
+    auto *prompt = new QCheckBox(tr("Bring up a password prompt when a cell asks for one (sudo, ssh, …)"), &dialog);
+    prompt->setChecked(m_settings.value("passwordPrompt").toBool());
+#ifdef Q_OS_WIN
+    prompt->hide();
+#endif
+    layout->addWidget(prompt);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QString password = m_envPassword;       // as the dialog leaves it
+    QPushButton *lock = buttons->addButton(QString(), QDialogButtonBox::ActionRole);
+    lock->setObjectName("password");
+    auto name = [&] { lock->setText(password.isEmpty() ? tr("Set a Password…") : tr("Change the Password…")); };
+    name();
+    connect(lock, &QPushButton::clicked, &dialog, [&] {
+        QDialog ask(&dialog);
+        ask.setWindowTitle(tr("Password"));
+        auto *form = new QFormLayout(&ask);
+        auto *note = new QLabel(tr("Asked for once in each window, when the variables are first needed. Nothing gets them back "
+                                   "if it is forgotten. Leave both lines empty to keep them without a password."), &ask);
+        note->setWordWrap(true);
+        form->addRow(note);
+        auto *first = new QLineEdit(&ask), *second = new QLineEdit(&ask);
+        first->setEchoMode(QLineEdit::Password);
+        second->setEchoMode(QLineEdit::Password);
+        form->addRow(tr("Password:"), first);
+        form->addRow(tr("Once more:"), second);
+        auto *choice = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &ask);
+        form->addRow(choice);
+        connect(choice, &QDialogButtonBox::rejected, &ask, &QDialog::reject);
+        connect(choice, &QDialogButtonBox::accepted, &ask, [&] {
+            if (first->text() == second->text())
+                ask.accept();
+            else
+                QMessageBox::warning(&ask, tr("Jotter"), tr("The two lines are not the same."));
+        });
+        if (ask.exec() == QDialog::Accepted) {
+            password = first->text();
+            name();
+        }
+    });
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    dialog.resize(480, 320);
+    dialog.resize(520, 340);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    m_settings.setValue("env", edit->toPlainText());
-    m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(edit->toPlainText()));
+    text = edit->toPlainText();
+    m_envPassword = password;
+    if (password.isEmpty()) {
+        m_settings.setValue("env", text);
+        m_settings.remove("envSealed");
+    } else {
+        m_settings.setValue("envSealed", QString::fromLatin1(seal(text, password)));
+        m_settings.remove("env");
+    }
+    m_settings.setValue("passwordPrompt", prompt->isChecked());
+    m_settings.sync();
+    QFile::setPermissions(m_settings.fileName(), QFile::ReadOwner | QFile::WriteOwner);
+    m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(text));
+    m_editor->kernel()->setPasswordPrompt(prompt->isChecked());
 }
 
 // ---- crash recovery -------------------------------------------------------------

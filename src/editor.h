@@ -59,6 +59,7 @@ public:
     QStringList completions();                          // what a code cell offers to finish, where the cursor is
     QString fileAt(const QTextCursor &at) const;        // the file or folder that a cell (or what it printed) names there: its path, or ""
     static bool isTextFile(const QString &path);        // a file, of text, not too long to be a cell
+    static QString fileLanguage(const QString &path);   // the language a cell holding that file's text is in, going by its name
     void loadFileCell(const QString &path);             // a file's text as a new cell, below the one the cursor is in
 
     // ---- the storyboard: frames to doodle in, each belonging to a line ------
@@ -117,6 +118,7 @@ signals:
     void faceChanged();                     // the document's text face is another one now, or it became a script (or no longer is)
     void zoomRequested(int steps);          // Ctrl+wheel
     void filesDropped(const QStringList &paths);    // Markdown/text files dropped or pasted onto the page
+    void editRequested(const QString &path);        // a file a cell names is to be opened, in a window of its own
     void pastEdits(bool undo);              // Undo (or Redo) was asked for and there is nothing typed left to undo (redo)
     void themeChanged();                    // colours, fonts or zoom
     void boardsChanged();                   // a storyboard frame came, went, moved or was drawn in

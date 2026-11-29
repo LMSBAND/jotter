@@ -460,9 +460,29 @@ void Editor::insertCell(const QString &code, const QString &lang, bool run)
 
 // ---- files that cells name ----------------------------------------------------
 
+// The folder a shell script is in after what it has run of itself so far: the
+// one it started in, moved by each "cd" (one that names a folder there is).
+static QString folderAfter(const QString &start, const QString &script)
+{
+    static const QRegularExpression cd(QStringLiteral(R"RX((?:^|\n|&&|\|\||;)\s*cd\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|]+))RX"));
+    QString dir = start;
+    for (auto it = cd.globalMatch(script); it.hasNext();) {
+        QString to = it.next().captured(1);
+        if (to.size() >= 2 && (to.startsWith('"') || to.startsWith('\'')))
+            to = to.mid(1, to.size() - 2);
+        if (to == "~" || to.startsWith("~/"))
+            to = QDir::homePath() + to.mid(1);
+        const QFileInfo fi(QDir(dir), to);
+        if (!to.contains('$') && fi.isDir())
+            dir = QDir::cleanPath(fi.absoluteFilePath());
+    }
+    return dir;
+}
+
 // Where `at` is, in a cell or in what a cell printed: the file or folder named
 // there, if there is one. A name means what it means to the cell, which runs
-// in the folder the document is in.
+// in the folder the document is in - or, after a "cd" in a shell cell, in the
+// folder it has gone to by then.
 QString Editor::fileAt(const QTextCursor &at) const
 {
     const QTextBlock block = at.block();
@@ -496,15 +516,34 @@ QString Editor::fileAt(const QTextCursor &at) const
         word.chop(1);
         names << word;
     }
-    const QDir base(m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir());
+    const QString home = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
+    QStringList folders;
+    const QTextBlock head = cellHead(block);
+    static const QStringList shells = {"bash", "sh", "zsh"};
+    if (head.isValid() && shells.contains(langName(langOf(head)))) {
+        QString info, script;
+        if (k == Code) {        // as far as the name
+            for (QTextBlock b = head; b.isValid() && b != block; b = b.next())
+                script += b.text() + '\n';
+            script += line.left(from);
+        } else {
+            cellSource(head, &info, &script);
+        }
+        const QString there = folderAfter(home, script);
+        if (there != home)
+            folders << there;
+    }
+    folders << home;
     for (QString name : qAsConst(names)) {
         if (name.startsWith("~/"))
             name = QDir::homePath() + name.mid(1);
         if (name.size() > 1024 || QString(name).remove('.').remove('/').remove('\\').isEmpty())
             continue;           // (nothing, or "." and "..": a folder, but nobody meant it)
-        const QFileInfo fi(base, name);     // (a full path stays what it is)
-        if (fi.exists())
-            return QDir::cleanPath(fi.absoluteFilePath());
+        for (const QString &folder : qAsConst(folders)) {
+            const QFileInfo fi(QDir(folder), name);     // (a full path stays what it is)
+            if (fi.exists())
+                return QDir::cleanPath(fi.absoluteFilePath());
+        }
     }
     return QString();
 }
@@ -518,14 +557,20 @@ bool Editor::isTextFile(const QString &path)
     return !f.read(8192).contains('\0');
 }
 
-// A file's text as a cell of its own, below the cell the cursor is in: to read, to change, to run.
-void Editor::loadFileCell(const QString &path)
+QString Editor::fileLanguage(const QString &path)
 {
     static const QHash<QString, QString> languages = {
         {"py", "python"}, {"pyw", "python"}, {"sh", "bash"}, {"js", "javascript"}, {"mjs", "javascript"}, {"cjs", "javascript"},
         {"rb", "ruby"}, {"pl", "perl"}, {"h", "c"}, {"cc", "cpp"}, {"cxx", "cpp"}, {"hpp", "cpp"}, {"hh", "cpp"},
         {"rs", "rust"}, {"gv", "dot"}, {"gp", "gnuplot"}, {"mmd", "mermaid"}, {"ps1", "powershell"}, {"bat", "batch"},
         {"cmd", "batch"}, {"md", "markdown"}, {"yml", "yaml"}, {"htm", "html"}, {"txt", "text"}, {"", "text"}};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return languages.value(suffix, suffix);
+}
+
+// A file's text as a cell of its own, below the cell the cursor is in: to read, to change, to run.
+void Editor::loadFileCell(const QString &path)
+{
     QFile f(path);
     if (!isTextFile(path) || !f.open(QIODevice::ReadOnly)) {
         emit status(tr("%1 is not a file of text that fits in a cell.").arg(QFileInfo(path).fileName()));
@@ -535,8 +580,7 @@ void Editor::loadFileCell(const QString &path)
     text.replace("\r\n", "\n");
     while (text.endsWith('\n'))
         text.chop(1);
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    insertCell(text, languages.value(suffix, suffix));
+    insertCell(text, fileLanguage(path));
     const QTextBlock head = cellHead(textCursor().block());
     if (head.isValid()) {       // a long file: its top is what to look at
         setTextCursor(QTextCursor(head));

@@ -47,6 +47,8 @@ private:
     void dropped(const QStringList &paths);
     bool pristine() const;
     bool save();
+    bool saveProgram();
+    void reload();                      // the document as its file is now
     bool saveAs();
     void page(QByteArray *text, QStringList *pictures) const;
     QString keep();                     // the page as it is now, into the document's history of saves
@@ -74,6 +76,7 @@ private:
     void insertPlot();
     void insertDatabase();
     void editEnvironment();
+    bool openEnvironment(QString *text, bool mayForget);
     void checkForUpdates();
     void loadLibraries();
 
@@ -86,10 +89,14 @@ private:
     Storyboard *m_storyboard = nullptr;     // frames to doodle in, down the right side...
     QDockWidget *m_board = nullptr;         // ...and the panel it is in
     QString m_path;
+    QString m_program;                  // the file is not a document but one cell's text, in this language ("": a document)
+    bool m_crlf = false;                // ...and its lines ended the Windows way
     QString m_shown;                    // the save the page was last set to, going through them
     QByteArray m_found;                 // the document as it was opened, until it is known to be among its saves
     QStringList m_foundPictures;
     QSettings m_settings;
+    QString m_envPassword;              // of the environment variables, once it was given in this window
+    bool m_envAsked = false;            // ...or was asked for when a cell ran, and not given
     QTimer m_recoveryTimer, m_wordTimer;
     QWidget *m_findBar = nullptr;
     QDockWidget *m_shortcuts = nullptr, *m_libraries = nullptr;

@@ -1750,7 +1750,14 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
                 table->addAction(op.first, this, [this, op] { tableOp(op.second); });
         }
     }
-    const QString file = fileAt(at);        // a file's name in a cell, or in what one printed
+    QString file;       // a file's name in a cell, or in what one printed: the one the selection ends in, or the one clicked
+    if (cur.hasSelection()) {
+        QTextCursor last(document());
+        last.setPosition(cur.selectionEnd());
+        file = fileAt(last);
+    }
+    if (file.isEmpty())
+        file = fileAt(at);
     if (!file.isEmpty()) {
         const QFileInfo fi(file);
         const bool folder = fi.isDir();
@@ -1758,11 +1765,14 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         if (name.size() > 40)
             name = name.left(18) + QString::fromUtf8("\xE2\x80\xA6") + name.right(18);
         menu.addSeparator();
-        if (isTextFile(file))
-            menu.addAction(tr("Load %1 in a Cell").arg(name.replace('&', "&&")), this, [this, file, at] {
+        if (isTextFile(file)) {
+            name.replace('&', "&&");
+            menu.addAction(tr("Load %1 in a Cell").arg(name), this, [this, file, at] {
                 setTextCursor(at);
                 loadFileCell(file);
             });
+            menu.addAction(tr("Edit %1 in Jotter").arg(name), this, [this, file] { emit editRequested(file); });
+        }
         menu.addAction(folder ? tr("Open Folder") : tr("Open Containing Folder"), this, [fi, folder] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(folder ? fi.absoluteFilePath() : fi.absolutePath()));
         });
