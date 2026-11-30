@@ -52,10 +52,6 @@ jobs:
           else
               echo "no jotter-pdf in this build"
           fi
-          plugin="$app/PlugIns/platforms/libqcocoa.dylib"
-          otool -L "$plugin"; otool -l "$plugin" | grep -A2 LC_RPATH || true; codesign -v "$plugin" || true
-          otool -l "$app/MacOS/jotter" | grep -A2 LC_RPATH || true
-          ls "$app/Frameworks" "$app/PlugIns"/*
           QT_DEBUG_PLUGINS=1 "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
           pid=$!
           sleep 20

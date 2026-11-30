@@ -119,6 +119,30 @@ if [ -f "$WORK/build/jotter-pdf" ]; then
 fi
 "$QT/bin/macdeployqt" "$APP" -verbose=1 "-libpath=$DEPS/lib" "$@"
 
+# Homebrew's libraries name some of their own kind by "@rpath" (or by where
+# Homebrew has them), which macdeployqt does not follow: those are brought too,
+# and named by where they now are.
+F=$C/Frameworks
+while :; do
+    more=
+    for lib in "$F"/*.dylib; do
+        for dep in $(otool -L "$lib" | sed 1d | awk '{print $1}' | grep -E '^(@rpath/lib[^/]*\.dylib|(/opt/homebrew|/usr/local)/.*\.dylib)$' || true); do
+            name=$(basename "$dep")
+            [ "$name" = "$(basename "$lib")" ] && continue      # (its own name)
+            if [ ! -f "$F/$name" ]; then
+                case $dep in
+                    @rpath/*) cp "$(brew --prefix)/lib/$name" "$F/$name" ;;
+                    *) cp "$dep" "$F/$name" ;;
+                esac
+                chmod u+w "$F/$name"
+                more=1
+            fi
+            install_name_tool -change "$dep" "@loader_path/$name" "$lib" 2>/dev/null
+        done
+    done
+    [ -n "$more" ] || break
+done
+
 # Nothing in the app may still point at this machine's Homebrew or build folder.
 left=$(find "$C/MacOS" "$C/Frameworks" "$C/PlugIns" -type f | while read -r f; do
     file -b "$f" | grep -q Mach-O || continue
