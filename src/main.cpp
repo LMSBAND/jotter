@@ -6,6 +6,35 @@
 #include <QIcon>
 #include <cstdio>
 #include <cstring>
+#ifdef Q_OS_MAC
+#include <QFileOpenEvent>
+#include <QProcess>
+
+// A document opened from the Finder (or dropped on the icon in the Dock) is not
+// named on the command line: the system hands it over once Jotter is running.
+// An untouched window becomes that document; otherwise it gets a window of its own.
+class FromFinder : public QObject
+{
+public:
+    explicit FromFinder(jot::MainWindow *window) : m_window(window) {}
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        if (e->type() != QEvent::FileOpen)
+            return false;
+        const QString path = static_cast<QFileOpenEvent *>(e)->file();
+        if (path.isEmpty())
+            return false;
+        if (m_window->windowFilePath().isEmpty() && !m_window->isWindowModified())
+            m_window->open(path);
+        else
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
+        return true;
+    }
+
+private:
+    jot::MainWindow *m_window;
+};
+#endif
 
 int main(int argc, char **argv)
 {
@@ -19,6 +48,11 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+#ifdef Q_OS_MAC
+    // Started from the Finder, a program is given a bare PATH: add where Homebrew
+    // and MacPorts put what cells run.
+    qputenv("PATH", qgetenv("PATH") + ":/opt/homebrew/bin:/usr/local/bin:/opt/local/bin");
+#endif
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
@@ -32,6 +66,10 @@ int main(int argc, char **argv)
 
     const QStringList args = app.arguments();
     jot::MainWindow window;
+#ifdef Q_OS_MAC
+    FromFinder finder(&window);
+    app.installEventFilter(&finder);
+#endif
     QString file;
     for (int i = 1; i < args.size(); ++i)
         if (!args[i].startsWith('-'))

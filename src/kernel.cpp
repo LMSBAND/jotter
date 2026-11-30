@@ -233,6 +233,13 @@ QString defaultPython()
     found = QString::fromLatin1(kSystemPython);
     const QString bundled = bundledPython();
     if (!bundled.isEmpty()) {
+#ifdef Q_OS_MAC
+        // On a Mac without Apple's developer tools /usr/bin/python3 is not a Python
+        // but an offer to install them, and trying it brings that up.
+        if (QStandardPaths::findExecutable(found) == "/usr/bin/python3" && !QFile::exists("/Applications/Xcode.app")
+            && !QFile::exists("/Library/Developer/CommandLineTools/usr/bin/python3"))
+            return found = bundled;
+#endif
         // The machine's own Python has the user's other packages, so it wins if it can plot.
         QProcess probe;
         probe.start(found, {"-c", "import numpy, matplotlib"});

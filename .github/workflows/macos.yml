@@ -1,0 +1,74 @@
+name: macOS
+
+# Builds Jotter-arm64.dmg (see packaging/macos.sh) and tries what was built.
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15       # Apple silicon; the app runs on this macOS and newer
+    timeout-minutes: 60
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Jotter.app and the disk image
+        run: packaging/macos.sh
+
+      - name: Run the tests
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH" QT_QPA_PLATFORM=offscreen \
+              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests"
+
+      # As on a Mac that has none of what it was built with: the app comes out
+      # of the disk image, and Homebrew and the build folder are put out of reach.
+      - name: Start it from the disk image
+        run: |
+          hdiutil attach dist/Jotter-arm64.dmg -mountpoint "$RUNNER_TEMP/vol" -nobrowse -quiet
+          cp -R "$RUNNER_TEMP/vol/Jotter.app" "$RUNNER_TEMP/"
+          hdiutil detach "$RUNNER_TEMP/vol" -quiet
+          cp -R tutorial.md tutorial.assets "$RUNNER_TEMP/"
+          sudo mv /opt/homebrew /opt/homebrew.away
+          mv build/macos build/macos.away
+          app="$RUNNER_TEMP/Jotter.app/Contents"
+          cd "$RUNNER_TEMP"
+          "$app/MacOS/jotter" --version
+          "$app/python/bin/python3" -c 'import numpy, matplotlib; print("numpy", numpy.__version__, "matplotlib", matplotlib.__version__)'
+          if [ -f "$app/MacOS/jotter-pdf" ]; then
+              printf '<h1>Jotter</h1><p>A page.</p>' > page.html
+              "$app/MacOS/jotter-pdf" page.html page.pdf
+              ls -l page.pdf
+          else
+              echo "no jotter-pdf in this build"
+          fi
+          "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
+          pid=$!
+          sleep 20
+          screencapture -x jotter.png || true
+          kill -0 $pid
+          kill $pid
+          cat jotter.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: |
+            ${{ runner.temp }}/jotter.png
+            ${{ runner.temp }}/jotter.log
+            ${{ runner.temp }}/page.pdf
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jotter-arm64
+          path: dist/Jotter-arm64.dmg
+          compression-level: 0
