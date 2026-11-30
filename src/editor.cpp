@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "editor.h"
 
 #include "exporter.h"
@@ -115,6 +116,11 @@ void Editor::applyTheme()
     QFont letters = theme.bodyFont();
     letters.setPointSizeF(theme.bodyPt() / theme.zoom);
     m_pageWidth = m_script ? qCeil(ScriptColumns * QFontMetricsF(letters).horizontalAdvance('M')) + 2 + 2 * PageMargin : PageWidth;
+    if (m_script)
+        std::printf("  [applyTheme: face %s body %s/%s set %fpt info %fpt %fpx M=%f bodyFont M=%f zoom %f bodyPt %f pageWidth %d]\n",
+                    qPrintable(m_face), qPrintable(letters.family()), qPrintable(QFontInfo(letters).family()), letters.pointSizeF(),
+                    QFontInfo(letters).pointSizeF(), double(QFontInfo(letters).pixelSize()), QFontMetricsF(letters).horizontalAdvance('M'),
+                    QFontMetricsF(theme.bodyFont()).horizontalAdvance('M'), theme.zoom, theme.bodyPt(), m_pageWidth);
     QPalette pal = palette();
     pal.setColor(QPalette::Window, theme.canvas);
     pal.setColor(QPalette::Base, theme.paper);

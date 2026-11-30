@@ -521,6 +521,8 @@ static void test_kernel()
     CHECK_EQ(text(0), QString("a\n42\n"));
     CHECK(results[0].ok && results[0].items.size() == 1);
     CHECK_EQ(text(1), QString("7\n"));
+    for (const auto &item : results[2].items)
+        std::printf("  [plot result: ok %d type %d: %s]\n", int(results[2].ok), int(item.type), qPrintable(item.text.left(300)));
     CHECK(results[2].ok && results[2].items.size() == 1 && type(2) == Kernel::Item::Image);
     CHECK(QFile::exists(tmp.path() + "/" + text(2)));
     CHECK(!results[3].ok && type(3) == Kernel::Item::Error);
