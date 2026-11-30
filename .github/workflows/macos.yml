@@ -21,15 +21,14 @@ jobs:
       - name: Build Jotter.app and the disk image
         run: packaging/macos.sh
 
+      # (Matplotlib's first run on a machine lists the fonts, and says so in what a cell prints.)
       - name: Run the tests
         continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
-          PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH" QT_QPA_PLATFORM=offscreen \
-              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests" || echo "::warning::tests failed"
-          echo "--- kernel again"
-          PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH" QT_QPA_PLATFORM=offscreen \
-              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests" kernel
+          export PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH"
+          python3 -c 'import matplotlib.pyplot'
+          QT_QPA_PLATFORM=offscreen "$GITHUB_WORKSPACE/build/macos/build/jotter-tests"
 
       # As on a Mac that has none of what it was built with: the app comes out
       # of the disk image, and Homebrew and the build folder are put out of reach.
@@ -52,11 +51,11 @@ jobs:
           else
               echo "no jotter-pdf in this build"
           fi
-          QT_DEBUG_PLUGINS=1 "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
+          "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
           pid=$!
           sleep 20
           screencapture -x jotter.png || true
-          grep -i -E "cocoa|cannot|error|not " jotter.log | head -40 || true
+          cat jotter.log
           kill -0 $pid
           kill $pid
 

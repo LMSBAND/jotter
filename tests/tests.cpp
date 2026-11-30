@@ -1206,16 +1206,6 @@ static void test_script()
         const QTextBlock scene = t.ed.document()->firstBlock(), who = scene.next().next(), said = who.next();
         const qreal letter = QFontMetricsF(t.ed.theme.bodyFont()).horizontalAdvance('M');
         const qreal width = t.ed.document()->textWidth() - 2 * t.ed.document()->documentMargin();
-        {
-            QFont a = t.ed.theme.bodyFont(), b = a;
-            b.setPointSizeF(t.ed.theme.bodyPt() / t.ed.theme.zoom);
-            std::printf("  (width %f letter %f textWidth %f; zoom %f bodyPt %f; body %s/%s %fpt %fpx M=%f; unzoomed %fpt %fpx M=%f; doc font %s %fpt M=%f)\n",
-                        width, letter, t.ed.document()->textWidth(), t.ed.theme.zoom, t.ed.theme.bodyPt(),
-                        qPrintable(a.family()), qPrintable(QFontInfo(a).family()), QFontInfo(a).pointSizeF(), double(QFontInfo(a).pixelSize()),
-                        QFontMetricsF(a).horizontalAdvance('M'), QFontInfo(b).pointSizeF(), double(QFontInfo(b).pixelSize()),
-                        QFontMetricsF(b).horizontalAdvance('M'), qPrintable(QFontInfo(t.ed.document()->defaultFont()).family()),
-                        t.ed.document()->defaultFont().pointSizeF(), QFontMetricsF(t.ed.document()->defaultFont()).horizontalAdvance('M'));
-        }
         CHECK(width >= 60 * letter && width < 61 * letter);
         CHECK(who.blockFormat().leftMargin() > said.blockFormat().leftMargin() && said.blockFormat().rightMargin() > 0);
         CHECK_EQ(int(who.blockFormat().bottomMargin()), 0);
