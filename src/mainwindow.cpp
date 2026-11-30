@@ -63,6 +63,8 @@
 #include <cstdio>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#else
+#include <signal.h>
 #endif
 #ifdef JOTTER_XCB
 #include <cstdlib>
@@ -200,9 +202,11 @@ bool jotterRuns(const QString &pid)
         CloseHandle(process);
     }
     return runs;
-#else
+#elif defined(Q_OS_LINUX)
     QFile comm("/proc/" + pid + "/comm");
     return comm.open(QIODevice::ReadOnly) && comm.readAll().trimmed() == "jotter";
+#else
+    return pid.toLongLong() > 0 && ::kill(pid_t(pid.toLongLong()), 0) == 0;     // (a Mac has no /proc to read its name from)
 #endif
 }
 

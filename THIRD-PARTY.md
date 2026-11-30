@@ -8,16 +8,17 @@ change. The texts of the GNU licences named below are in `licenses/`.
 
 | | version shipped | licence |
 | --- | --- | --- |
-| [Qt](https://www.qt.io) (Core, Gui, Widgets, Svg, Network, DBus, the X11 and Wayland platform plugins) | 5.15.3 (Linux), 5.15.2 (Windows) | LGPL-3.0 (`licenses/LGPL-3.0.txt`, with `licenses/GPL-3.0.txt`, which it builds on) |
-| [KSyntaxHighlighting](https://invent.kde.org/frameworks/syntax-highlighting) | 5.92 | MIT; the syntax definitions inside it are under their own licences, mostly MIT and LGPL |
-| [Hunspell](https://hunspell.github.io) | 1.7.0 | LGPL-2.1, GPL-2.0 or MPL-1.1, at your choice (`licenses/LGPL-2.1.txt`) |
+| [Qt](https://www.qt.io) (Core, Gui, Widgets, Svg, Network, DBus, the platform plugins) | 5.15.3 (Linux), 5.15.2 (Windows), 5.15.19 (Mac) | LGPL-3.0 (`licenses/LGPL-3.0.txt`, with `licenses/GPL-3.0.txt`, which it builds on) |
+| [KSyntaxHighlighting](https://invent.kde.org/frameworks/syntax-highlighting) | 5.92, 5.116 (Mac) | MIT; the syntax definitions inside it are under their own licences, mostly MIT and LGPL |
+| [Hunspell](https://hunspell.github.io) | 1.7.0, 1.7.6 (Mac) | LGPL-2.1, GPL-2.0 or MPL-1.1, at your choice (`licenses/LGPL-2.1.txt`) |
 | [MD4C](https://github.com/mity/md4c) | 0.4.8 | MIT |
 
 Qt, KSyntaxHighlighting and Hunspell are separate files beside the program
-(`.so` in the AppImage and the tarball, `.dll` on Windows), not part of it. You
+(`.so` in the AppImage and the tarball, `.dll` on Windows, in
+`Contents/Frameworks` of the Mac's `Jotter.app`), not part of it. You
 may put builds of your own in their place: unpack the AppImage with
-`--appimage-extract` (or use the tarball, or the installed folder on Windows)
-and replace the files. Everything Jotter is built and packed with is in
+`--appimage-extract` (or use the tarball, the installed folder on Windows, or
+the app's folder on a Mac) and replace the files. Everything Jotter is built and packed with is in
 `packaging/`, so the whole of it can be built again from source.
 
 Where their source is:
@@ -29,6 +30,11 @@ Where their source is:
 - Windows: Qt 5.15.2 as the Qt Project built it with MinGW; its source is at
   https://download.qt.io/archive/qt/5.15/5.15.2/. The other three are built
   from Ubuntu 22.04's sources by `packaging/windows/Dockerfile`.
+- Mac: Qt and Hunspell as [Homebrew](https://brew.sh) builds them (`brew fetch
+  --build-from-source qt@5 hunspell` gives their source), with the other
+  libraries of Homebrew's that Qt uses there (glib, PCRE2, FreeType, the
+  picture formats and so on), each under its own licence. KSyntaxHighlighting
+  5.116 and MD4C 0.4.8 are built from their own source by `packaging/macos.sh`.
 
 ## Built into the program
 
@@ -58,7 +64,7 @@ Chromium (BSD-3-Clause and the licences of its parts) and uses FFmpeg 4.4.2 as
 Ubuntu builds it, with x264, x265 and Xvid: that build of FFmpeg is under
 GPL-2.0-or-later (`licenses/GPL-2.0.txt`). Source: `apt source
 qtwebengine-opensource-src ffmpeg x264 x265 xvidcore` on Ubuntu 22.04. The
-Windows installer has no PDF helper and none of these.
+Windows installer and the Mac app have no PDF helper and none of these.
 
 ## The rest of the AppImage
 
