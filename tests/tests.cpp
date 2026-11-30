@@ -1206,6 +1206,7 @@ static void test_script()
         const QTextBlock scene = t.ed.document()->firstBlock(), who = scene.next().next(), said = who.next();
         const qreal letter = QFontMetricsF(t.ed.theme.bodyFont()).horizontalAdvance('M');
         const qreal width = t.ed.document()->textWidth() - 2 * t.ed.document()->documentMargin();
+        std::printf("  (width %f letter %f textWidth %f margin %f)\n", width, letter, t.ed.document()->textWidth(), t.ed.document()->documentMargin());
         CHECK(width >= 60 * letter && width < 61 * letter);
         CHECK(who.blockFormat().leftMargin() > said.blockFormat().leftMargin() && said.blockFormat().rightMargin() > 0);
         CHECK_EQ(int(who.blockFormat().bottomMargin()), 0);

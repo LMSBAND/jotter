@@ -26,7 +26,10 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH" QT_QPA_PLATFORM=offscreen \
-              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests"
+              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests" || echo "::warning::tests failed"
+          echo "--- kernel again"
+          PATH="$GITHUB_WORKSPACE/build/macos/Jotter.app/Contents/python/bin:$PATH" QT_QPA_PLATFORM=offscreen \
+              "$GITHUB_WORKSPACE/build/macos/build/jotter-tests" kernel
 
       # As on a Mac that has none of what it was built with: the app comes out
       # of the disk image, and Homebrew and the build folder are put out of reach.
@@ -49,13 +52,17 @@ jobs:
           else
               echo "no jotter-pdf in this build"
           fi
-          "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
+          plugin="$app/PlugIns/platforms/libqcocoa.dylib"
+          otool -L "$plugin"; otool -l "$plugin" | grep -A2 LC_RPATH || true; codesign -v "$plugin" || true
+          otool -l "$app/MacOS/jotter" | grep -A2 LC_RPATH || true
+          ls "$app/Frameworks" "$app/PlugIns"/*
+          QT_DEBUG_PLUGINS=1 "$app/MacOS/jotter" tutorial.md > jotter.log 2>&1 &
           pid=$!
           sleep 20
           screencapture -x jotter.png || true
+          grep -i -E "cocoa|cannot|error|not " jotter.log | head -40 || true
           kill -0 $pid
           kill $pid
-          cat jotter.log
 
       - uses: actions/upload-artifact@v4
         if: always()

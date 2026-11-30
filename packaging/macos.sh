@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build dist/Jotter-arm64.dmg, on a Mac: Jotter.app holding Jotter and what it
-# needs to run (Qt, the PDF engine, Python with numpy and matplotlib, a
-# dictionary), in a disk image to drag it out of.
+# needs to run (Qt, Python with numpy and matplotlib, a dictionary), in a disk
+# image to drag it out of. (Homebrew's Qt has no browser engine, so there is no
+# jotter-pdf: PDF export uses a Chrome or Edge that is installed.)
 # Needs Homebrew and Xcode's command line tools; .github/workflows/macos.yml
 # runs this on GitHub. Qt and the libraries are Homebrew's, which are built for
 # the macOS they are installed on: the app runs on that macOS and newer ones.
@@ -20,8 +21,19 @@ KF5=v5.116.0
 mkdir -p "$WORK" dist
 
 export HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
-brew install qt@5 md4c hunspell pkgconf cmake
+brew install qt@5 hunspell pkgconf cmake
 QT=$(brew --prefix qt@5)
+
+# MD4C as Jotter ships it everywhere (newer ones read "$" differently), built
+# into the program.
+if [ ! -f "$DEPS/lib/pkgconfig/md4c.pc" ]; then
+    rm -rf "$WORK/md4c"
+    git clone -q --depth 1 --branch release-0.4.8 https://github.com/mity/md4c "$WORK/md4c"
+    cmake -S "$WORK/md4c" -B "$WORK/md4c/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$DEPS" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF
+    cmake --build "$WORK/md4c/build" && cmake --install "$WORK/md4c/build"
+fi
+export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 # KDE's syntax highlighting is not in Homebrew for Qt 5: built here from its
 # source, with the build scripts (ECM) of the same release.

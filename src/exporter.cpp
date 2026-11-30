@@ -431,6 +431,14 @@ static QString pdfBrowser()
                 return path;
         }
     }
+#elif defined(Q_OS_MAC)
+    for (const char *name : {"Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"}) {
+        for (const QString &root : {QString(), QDir::homePath()}) {
+            const QString path = root + "/Applications/" + name + ".app/Contents/MacOS/" + name;
+            if (QFile::exists(path))
+                return path;
+        }
+    }
 #else
     for (const char *name : {"google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"}) {
         const QString path = QStandardPaths::findExecutable(name);
