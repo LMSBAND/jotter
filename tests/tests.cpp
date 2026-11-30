@@ -622,6 +622,26 @@ static void test_kernel()
     results.remove(base, results.size() - base);
 
 #ifndef Q_OS_WIN
+    {   // BASH names the bash to run bash cells with
+        k.setEnvironment({{"BASH", tmp.path() + "/no such bash"}});
+        CHECK(!Kernel::canRun("bash") && Kernel::canRun("sh"));
+        QFile mine(tmp.path() + "/my bash");
+        CHECK(mine.open(QIODevice::WriteOnly));
+        mine.write("#!/bin/sh\necho mine\nexec bash \"$@\"\n");
+        mine.close();
+        mine.setPermissions(mine.permissions() | QFile::ExeOwner);
+        k.setEnvironment({{"BASH", mine.fileName()}});
+        CHECK(Kernel::canRun("bash"));
+        const int at = results.size();
+        run("bash", "echo hi");
+        CHECK(wait(at + 1));
+        CHECK_EQ(text(at), QString("mine\nhi\n"));
+        results.remove(at);
+        k.setEnvironment({});
+    }
+#endif
+
+#ifndef Q_OS_WIN
     // a tool that turns the echo off to read a password: the kernel says what it asked, and types the answer in
     QStringList asked;
     QObject::connect(&k, &Kernel::passwordWanted, [&](const QString &prompt) {
@@ -774,6 +794,27 @@ static void test_editor_cells()
         CHECK_EQ(e.md(), QString("```python\nprint(1)\n\n```\n\n```output\n1\n```\n"));
         e.ed.clearOutputs(true);
         CHECK_EQ(e.md(), QString("```python\nprint(1)\n\n```\n"));
+        CHECK(e.tidy());
+    }
+
+    // what a cell printed, last line first: errors and pictures keep being what they are, and twice is as it was
+    {
+        Typist e;
+        const QString src = "```python\nprint(1)\n```\n\n```output\none\ntwo\n```\n\n```error\nthree\n```\n\nAfter.\n";
+        e.ed.loadMarkdown(src);
+        CHECK_EQ(e.md(), src);
+        QTextCursor c(e.ed.document());
+        c.setPosition(e.ed.document()->findBlockByNumber(2).position());       // in "two"
+        e.ed.setTextCursor(c);
+        e.ed.reverseOutput();
+        CHECK_EQ(e.md(), QString("```python\nprint(1)\n```\n\n```error\nthree\n```\n\n```output\ntwo\none\n```\n\nAfter.\n"));
+        CHECK_EQ(e.ed.textCursor().block().text(), QString("three"));
+        CHECK(e.tidy());
+        e.ed.reverseOutput();
+        CHECK_EQ(e.md(), src);
+        e.ed.undo();
+        e.ed.undo();
+        CHECK_EQ(e.md(), src);
         CHECK(e.tidy());
     }
 
@@ -1822,6 +1863,62 @@ static void test_window()
     w.close();
 }
 
+// One window to a file: opening a file that a window already has brings that
+// window forward, and leaves the one it was opened from as it was.
+static void test_one_window()
+{
+    QTemporaryDir dir;
+    const QString path = QFileInfo(dir.path() + "/held.md").absoluteFilePath();
+    auto write = [&](const char *text) {
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly) && f.write(text) > 0);
+    };
+    write("held\n");
+    CHECK(!MainWindow::elsewhere(path));
+    {
+        MainWindow first;
+        first.show();
+        first.open(path);
+        CHECK_EQ(first.windowFilePath(), path);
+        CHECK(MainWindow::elsewhere(path, false));
+        CHECK(MainWindow::elsewhere(dir.path() + "/../" + QFileInfo(dir.path()).fileName() + "/held.md", false));
+#ifndef Q_OS_WIN
+        CHECK(QFile::link(path, dir.path() + "/link.md"));
+        CHECK(MainWindow::elsewhere(dir.path() + "/link.md", false));      // the same file under another name
+#endif
+        CHECK(!MainWindow::elsewhere(dir.path() + "/other.md", false));
+        first.showMinimized();
+        QTest::qWait(50);
+        CHECK(first.isMinimized());
+
+        MainWindow second;
+        second.show();
+        second.activateWindow();
+        second.open(path);
+        CHECK(second.windowFilePath().isEmpty());
+        CHECK(second.findChild<Editor *>()->toMarkdown().trimmed().isEmpty());
+        QElapsedTimer t;
+        t.start();
+        while ((first.isMinimized() || QApplication::activeWindow() != &first) && t.elapsed() < 5000)
+            QTest::qWait(20);
+        CHECK(!first.isMinimized());
+        CHECK(QApplication::activeWindow() == &first);
+
+        write("changed\n");         // its own file again (Reload from Disk) is not somebody else's
+        first.open(path);
+        CHECK(first.findChild<Editor *>()->toMarkdown().contains("changed"));
+        CHECK(MainWindow::elsewhere(path, false));
+
+        first.close();              // and closing lets go of it
+        CHECK(!MainWindow::elsewhere(path, false));
+        second.open(path);
+        CHECK_EQ(second.windowFilePath(), path);
+        CHECK(MainWindow::elsewhere(path, false));
+        second.close();
+    }
+    CHECK(!MainWindow::elsewhere(path, false));
+}
+
 // Formula and link dialogs, context menus, the language tag.
 static void test_dialogs()
 {
@@ -2660,6 +2757,7 @@ int main(int argc, char **argv)
         {"script", test_script},
         {"fonts", test_fonts},
         {"window", test_window},
+        {"one_window", test_one_window},
         {"dialogs", test_dialogs},
         {"storyboard", test_storyboard},
         {"history", test_history},

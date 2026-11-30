@@ -934,6 +934,46 @@ void Editor::clearOutputs(bool all)
     c.endEditBlock();
 }
 
+// What the cell printed, turned over: the last line first. The end of a long
+// log is the part that says how it went. Asked for twice, it is as it was.
+void Editor::reverseOutput()
+{
+    const QTextBlock head = cellHead(textCursor().block());
+    QTextBlock first, last;
+    if (!head.isValid() || !cellOutputs(head, &first, &last) || first == last)
+        return;
+    struct Line {
+        QTextBlockFormat format;
+        QVector<QPair<QString, QTextCharFormat>> parts;     // a picture is a part too
+    };
+    QVector<Line> lines;
+    for (QTextBlock b = last; b.isValid(); b = b.previous()) {
+        Line line{b.blockFormat(), {}};
+        for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+            line.parts.append({it.fragment().text(), it.fragment().charFormat()});
+        lines.append(line);
+        if (b == first)
+            break;
+    }
+    const int start = first.position();
+    QTextCursor c(document());
+    c.beginEditBlock();
+    c.setPosition(start);
+    c.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    for (int i = 0; i < lines.size(); ++i) {
+        if (i == 0)
+            c.setBlockFormat(lines[i].format);
+        else
+            c.insertBlock(lines[i].format, QTextCharFormat());
+        for (const auto &part : lines[i].parts)
+            c.insertText(part.first, part.second);
+    }
+    c.endEditBlock();
+    c.setPosition(start);       // at what is now on top
+    setTextCursor(c);
+}
+
 // Take a cell out of the document, with whatever it printed. One step to undo.
 void Editor::deleteCell(const QTextBlock &head)
 {
@@ -1105,15 +1145,16 @@ void Editor::languageMenu(const QTextBlock &head, const QPoint &globalPos)
         if (h.isValid())
             setCellLanguage(h, lang);
     };
+    QStringList langs = {"python", "bash", "javascript", "c", "cpp", "lean", "dot", "json", "yaml", "html", "sql"};
 #ifdef Q_OS_WIN
-    const char *const shell = "powershell";
-#else
-    const char *const shell = "bash";
+    if (!Kernel::canRun("bash"))        // (there only with Git, or where BASH in the environment variables says)
+        langs.removeAll("bash");
+    langs.insert(1, "powershell");
 #endif
-    for (const char *lang : {"python", shell, "javascript", "c", "cpp", "lean", "dot", "json", "yaml", "html", "sql"}) {
-        QAction *a = menu.addAction(QString::fromLatin1(lang), this, [choose, lang] { choose(QString::fromLatin1(lang)); });
+    for (const QString &lang : qAsConst(langs)) {
+        QAction *a = menu.addAction(lang, this, [choose, lang] { choose(lang); });
         a->setCheckable(true);
-        a->setChecked(current == QLatin1String(lang));
+        a->setChecked(current == lang);
     }
     menu.addAction(tr("plain text"), this, [choose] { choose(QString()); });
     menu.addSeparator();

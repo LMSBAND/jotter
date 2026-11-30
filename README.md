@@ -104,6 +104,10 @@ what they mean to the cell: they start from the folder the document is in, or
 after a `cd` in a shell cell from the folder that went to. With text selected,
 the offer is for the name the selection ends in.
 
+A right click on what a cell printed also offers Reverse Log: the lines turned
+over, the last one first, which is where a long log says how it went. Asking
+again puts them back.
+
 A file that is not a document (a script, a configuration: anything but `.md`
 and `.txt`) opens as one cell. Saving writes that cell's text as the file, and
 nothing else that is on the page; the cell runs like any other.
@@ -135,6 +139,9 @@ variables in it as well: Jotter then asks for that password once in each
 window, when a cell is first run or the variables are opened, and a copy of the
 file is of no use to anyone without it. Nothing gets them back if the password
 is forgotten.
+`BASH` there names the bash that `bash` cells run with
+(`BASH=C:\Tools\Git\bin\bash.exe`). Without it Jotter uses the one on the
+PATH; on Windows, the one Git for Windows installs.
 A cell has nobody at its keyboard, so a tool that stops for a password (`sudo`,
 `ssh`, `steamcmd`) fails; the tick box under the variables has Jotter ask for
 it in a window instead and hand it to the tool (not on Windows, and not from a

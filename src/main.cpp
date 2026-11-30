@@ -31,15 +31,19 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon::fromTheme("jotter", QIcon(":/jotter.svg")));
 
     const QStringList args = app.arguments();
-    jot::MainWindow window;
     QString file;
     for (int i = 1; i < args.size(); ++i)
         if (!args[i].startsWith('-'))
             file = args[i];
+    if (!file.isEmpty() && jot::MainWindow::elsewhere(file))
+        return 0;       // open already: that window has come forward
+    jot::MainWindow window;
     window.show();
-    if (!file.isEmpty())
+    if (!file.isEmpty()) {
         window.open(file);
-    else
+        if (window.windowFilePath().isEmpty() && jot::MainWindow::elsewhere(file, false))
+            return 0;   // another window, started in the same moment, took it and has come forward
+    } else
         window.offerRecovery();
     return app.exec();
 }

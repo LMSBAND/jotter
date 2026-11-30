@@ -90,6 +90,26 @@ const QHash<QString, Runner> &runners()
     return table;
 }
 
+// The bash that bash cells run with: the one BASH names in the environment
+// variables; or else, on Windows, the one Git brings, which it leaves off the
+// PATH (the "bash" Windows itself may have there starts Linux, where a file
+// named the Windows way is not found); or else the one on the PATH.
+QString s_bash;     // BASH, as the variables have it
+
+QString bashProgram()
+{
+    if (!s_bash.isEmpty())
+        return QStandardPaths::findExecutable(s_bash);
+#ifdef Q_OS_WIN
+    for (const QString &git : {QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles")) + "/Git",
+                               QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + "/Programs/Git"}) {
+        if (QFile::exists(git + "/bin/bash.exe"))
+            return git + "/bin/bash.exe";
+    }
+#endif
+    return QStandardPaths::findExecutable("bash");
+}
+
 #ifdef Q_OS_WIN
 const char *const kSystemPython = "python";     // (python3.exe there is the Store's "install Python" stub)
 
@@ -283,6 +303,8 @@ bool Kernel::canRun(const QString &info)
     const QString name = langName(info);
     if (isPython(name) || isSql(name))
         return true;
+    if (name == "bash")
+        return !bashProgram().isEmpty();
     const auto it = runners().constFind(name);
     if (it == runners().constEnd())
         return false;
@@ -296,6 +318,7 @@ void Kernel::setEnvironment(const QMap<QString, QString> &vars)
         if (!vars.contains(it.key()))
             unset.append(it.key());
     m_env = vars;
+    s_bash = vars.value("BASH");
     if (m_py && m_py->state() != QProcess::NotRunning) {       // a session that is already going learns of the change
         QJsonObject set;
         for (auto it = vars.constBegin(); it != vars.constEnd(); ++it)
@@ -553,6 +576,8 @@ void Kernel::runOnce(Job *job)
     const QString exe = job->tmp + "/a.out";
 #endif
     command.replace("{file}", shellQuote(src)).replace("{out}", shellQuote(out)).replace("{exe}", shellQuote(exe));
+    if (name == "bash" && !bashProgram().isEmpty())
+        command = shellQuote(bashProgram()) + command.mid(4);       // (see bashProgram)
 
     QProcess *p = nullptr;
     m_onceOut.clear();

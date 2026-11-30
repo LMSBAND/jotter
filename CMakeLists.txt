@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(jotter VERSION 0.3.1 LANGUAGES CXX)
+project(jotter VERSION 0.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt5 5.14 REQUIRED COMPONENTS Widgets)
+find_package(Qt5 5.14 REQUIRED COMPONENTS Widgets Network)
 find_package(KF5SyntaxHighlighting REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MD4C REQUIRED IMPORTED_TARGET md4c)
@@ -38,9 +38,16 @@ add_library(jottercore STATIC
 target_include_directories(jottercore PUBLIC src)
 target_compile_options(jottercore PRIVATE -Wall -Wextra)
 target_compile_definitions(jottercore PUBLIC JOTTER_VERSION="${PROJECT_VERSION}" QT_NO_CAST_FROM_BYTEARRAY)
-target_link_libraries(jottercore PUBLIC Qt5::Widgets KF5::SyntaxHighlighting PkgConfig::MD4C PkgConfig::HUNSPELL)
+target_link_libraries(jottercore PUBLIC Qt5::Widgets Qt5::Network KF5::SyntaxHighlighting PkgConfig::MD4C PkgConfig::HUNSPELL)
 if(WIN32)
   target_compile_definitions(jottercore PUBLIC _WIN32_WINNT=0x0601)   # the Windows API as of Windows 7
+elseif(NOT APPLE)
+  # On X11, to bring forward the window that already has a file (see activateX11).
+  pkg_check_modules(XCB IMPORTED_TARGET xcb)
+  if(XCB_FOUND)
+    target_compile_definitions(jottercore PRIVATE JOTTER_XCB)
+    target_link_libraries(jottercore PRIVATE PkgConfig::XCB)
+  endif()
 endif()
 
 add_executable(jotter src/main.cpp)

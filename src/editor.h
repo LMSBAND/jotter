@@ -109,6 +109,7 @@ public slots:
     void interrupt();
     void restartKernel();
     void clearOutputs(bool all = false);
+    void reverseOutput();                   // what the cell printed, last line first
     void toggleFold();
     void foldAll(bool hide);                // every cell's code at once
 

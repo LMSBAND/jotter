@@ -32,6 +32,9 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
 #include <QLocale>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -60,6 +63,10 @@
 #include <cstdio>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#endif
+#ifdef JOTTER_XCB
+#include <cstdlib>
+#include <xcb/xcb.h>
 #endif
 
 namespace jot {
@@ -198,6 +205,63 @@ bool jotterRuns(const QString &pid)
     return comm.open(QIODevice::ReadOnly) && comm.readAll().trimmed() == "jotter";
 #endif
 }
+
+// Every window is a process of its own. One that has a file listens under a
+// name made from that file's, so that opening the file anywhere else finds it
+// (see MainWindow::elsewhere). This is that name.
+QString claimName(const QString &path)
+{
+    const QFileInfo fi(path);
+    QString real = fi.canonicalFilePath();      // through links: one file, one name
+    if (real.isEmpty()) {                       // a file that is not there yet: its folder is
+        const QString dir = QDir(fi.absolutePath()).canonicalPath();
+        real = dir.isEmpty() ? fi.absoluteFilePath() : dir + "/" + fi.fileName();
+    }
+#ifdef Q_OS_WIN
+    real = real.toLower();
+#endif
+    const QString name = "jotter-" + QString::fromLatin1(QCryptographicHash::hash(real.toUtf8(), QCryptographicHash::Sha1).toHex());
+#ifdef Q_OS_WIN
+    return name;        // a pipe
+#else
+    static const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);       // a socket, where only this user's are
+    return dir.isEmpty() ? name : dir + "/" + name;
+#endif
+}
+
+#ifdef JOTTER_XCB
+// A window manager gives the focus to a program that asks for it only if the
+// user was just doing something in that program, and here they were in another
+// one: asked by the window itself, it would do no more than flash the taskbar.
+// So it is asked the way a taskbar asks, and that it does.
+void activateX11(WId window)
+{
+    if (QGuiApplication::platformName() != "xcb")
+        return;
+    int number = 0;
+    xcb_connection_t *x = xcb_connect(nullptr, &number);
+    if (!xcb_connection_has_error(x)) {
+        xcb_screen_iterator_t screen = xcb_setup_roots_iterator(xcb_get_setup(x));
+        for (int i = 0; i < number && screen.rem > 1; ++i)
+            xcb_screen_next(&screen);
+        xcb_intern_atom_reply_t *atom = xcb_intern_atom_reply(x, xcb_intern_atom(x, 0, 18, "_NET_ACTIVE_WINDOW"), nullptr);
+        if (atom && screen.rem) {
+            xcb_client_message_event_t e = {};
+            e.response_type = XCB_CLIENT_MESSAGE;
+            e.format = 32;
+            e.window = xcb_window_t(window);
+            e.type = atom->atom;
+            e.data.data32[0] = 2;       // the request comes from a pager
+            e.data.data32[1] = XCB_CURRENT_TIME;
+            xcb_send_event(x, 0, screen.data->root, XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT,
+                           reinterpret_cast<const char *>(&e));
+            xcb_flush(x);
+        }
+        std::free(atom);
+    }
+    xcb_disconnect(x);
+}
+#endif
 
 }  // namespace
 
@@ -756,6 +820,75 @@ void MainWindow::newWindow()
     QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
 }
 
+// ---- one window to a file -------------------------------------------------------
+
+// Does another window have this file? If so it is asked to come forward.
+bool MainWindow::elsewhere(const QString &path, bool show)
+{
+    QLocalSocket other;
+    other.connectToServer(claimName(path));
+    if (!other.waitForConnected(1000))
+        return false;       // nobody listening (a name left behind by a Jotter that went down refuses, too)
+    if (show) {
+#ifdef Q_OS_WIN
+        AllowSetForegroundWindow(ASFW_ANY);     // Windows lets it only flash its taskbar button otherwise
+#endif
+        other.write("show\n");
+        other.waitForBytesWritten(1000);
+    }
+    return true;
+}
+
+bool MainWindow::mine(const QString &path) const
+{
+    return m_claim && m_claim->serverName() == claimName(path);
+}
+
+// This window takes the file, and answers for it until it closes or has another.
+// Not if another window has it: then that one is asked to come forward. Two
+// windows started at the same moment would both find the file free and both
+// take it, so the asking and the taking are done by one of them at a time.
+bool MainWindow::claim(const QString &path, bool show)
+{
+    const QString name = claimName(path);
+    if (m_claim && m_claim->serverName() == name)
+        return true;
+    QLockFile turn(QDir::tempPath() + "/" + QFileInfo(name).fileName() + ".lock");
+    turn.tryLock(5000);
+    if (elsewhere(path, show))
+        return false;
+    delete m_claim;
+    m_claim = new QLocalServer(this);
+    m_claim->setSocketOptions(QLocalServer::UserAccessOption);
+    if (!m_claim->listen(name)) {
+        QLocalServer::removeServer(name);       // left behind by a Jotter that went down
+        m_claim->listen(name);
+    }
+    connect(m_claim, &QLocalServer::newConnection, this, [this] {
+        while (QLocalSocket *asker = m_claim->nextPendingConnection()) {
+            connect(asker, &QLocalSocket::disconnected, asker, &QObject::deleteLater);
+            connect(asker, &QLocalSocket::readyRead, this, [this, asker] {
+                if (asker->readAll().contains("show"))
+                    comeForward();
+            });
+            if (asker->bytesAvailable())
+                emit asker->readyRead();
+        }
+    });
+    return true;
+}
+
+void MainWindow::comeForward()
+{
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    show();
+    raise();
+    activateWindow();
+#ifdef JOTTER_XCB
+    activateX11(winId());
+#endif
+}
+
 // A file that is not a document is a program (or a configuration, or any other
 // text in a notation of its own), and reading it as Markdown would wreck it.
 // It is shown as one cell, and saving writes that cell's text as the file.
@@ -775,6 +908,8 @@ static QString programLanguage(const QString &path, const QString &text)
 
 void MainWindow::open(const QString &path)
 {
+    if (!mine(path) && elsewhere(path))
+        return;         // one window to a file: the one that has it has come forward
     QString text = blank();
     QFile file(path);
     QString code;
@@ -793,6 +928,8 @@ void MainWindow::open(const QString &path)
             code.chop(1);
         text.clear();
     }
+    if (!claim(path))
+        return;         // taken in the moment since it was asked about
     m_path = QFileInfo(path).absoluteFilePath();
     m_shown.clear();
     m_editor->loadMarkdown(text, m_path);
@@ -1036,6 +1173,10 @@ bool MainWindow::saveAs()
         return false;
     if (!program && QFileInfo(path).suffix().isEmpty())
         path += ".md";
+    if (!claim(path, false)) {
+        QMessageBox::warning(this, tr("Jotter"), tr("%1 is open in another window.").arg(QFileInfo(path).fileName()));
+        return false;
+    }
     clearRecovery();        // it is filed under the old name
     m_settings.setValue("dir", QFileInfo(path).absolutePath());
     m_path = QFileInfo(path).absoluteFilePath();
@@ -1067,6 +1208,8 @@ void MainWindow::closeEvent(QCloseEvent *e)
     m_settings.setValue("shortcuts", !m_shortcuts->isHidden());
     m_settings.setValue("libraries", !m_libraries->isHidden());
     clearRecovery();
+    delete m_claim;         // the file is nobody's now
+    m_claim = nullptr;
     m_editor->kernel()->shutdown();
     m_editor->store().tidy();
     e->accept();
@@ -1557,7 +1700,7 @@ void MainWindow::editEnvironment()
     auto *label = new QLabel(tr("One NAME=value per line. Every cell can read them, in any language. They are kept "
                                 "in Jotter's settings on this computer, not in the document; with a password set, "
                                 "sealed, so that the file tells nothing without it.\n"
-                                "DATABASE names the SQLite file that sql cells use."), &dialog);
+                                "DATABASE names the SQLite file that sql cells use, BASH the bash that bash cells run with."), &dialog);
     label->setWordWrap(true);
     layout->addWidget(label);
     auto *edit = new QPlainTextEdit(&dialog);

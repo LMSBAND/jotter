@@ -10,6 +10,7 @@ class QComboBox;
 class QDockWidget;
 class QLabel;
 class QLineEdit;
+class QLocalServer;
 class QMenu;
 class QProcess;
 class QTreeWidget;
@@ -27,6 +28,7 @@ public:
     ~MainWindow() override;
     void open(const QString &path);     // a file that does not exist yet becomes a new document with that name
     void offerRecovery();               // after a crash: bring back an unsaved, untitled document
+    static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -85,10 +87,15 @@ private:
     void clearRecovery();
     bool restoreFrom(const QString &file, const QString &path);
 
+    bool mine(const QString &path) const;
+    bool claim(const QString &path, bool show = true);
+    void comeForward();
+
     Editor *m_editor = nullptr;
     Storyboard *m_storyboard = nullptr;     // frames to doodle in, down the right side...
     QDockWidget *m_board = nullptr;         // ...and the panel it is in
     QString m_path;
+    QLocalServer *m_claim = nullptr;    // where this window answers for its file: there is one window to a file
     QString m_program;                  // the file is not a document but one cell's text, in this language ("": a document)
     bool m_crlf = false;                // ...and its lines ended the Windows way
     QString m_shown;                    // the save the page was last set to, going through them

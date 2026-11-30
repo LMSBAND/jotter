@@ -1735,6 +1735,8 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         menu.addAction(icon("media-playback-start"), tr("Run Cell"), this, [this] { runCell(false); });
         menu.addAction(kindOf(head) == Fold ? tr("Show Code") : tr("Hide Code"), this, &Editor::toggleFold);
         menu.addAction(tr("Clear Output"), this, [this] { clearOutputs(false); });
+        if (kindOf(cur.block()) == Output)
+            menu.addAction(tr("Reverse Log"), this, &Editor::reverseOutput);
     }
     if (cur.currentTable()) {
         menu.addSeparator();
