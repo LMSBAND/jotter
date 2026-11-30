@@ -1,10 +1,9 @@
 name: macOS
 
 # Builds Jotter-arm64.dmg (see packaging/macos.sh) and tries what was built.
+# Started by hand, for a release: gh workflow run macos.yml
 on:
   workflow_dispatch:
-  push:
-    branches: [macos-build]
 
 permissions:
   contents: read
