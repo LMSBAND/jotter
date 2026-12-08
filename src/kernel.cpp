@@ -180,6 +180,34 @@ void stopTree(QProcess *p)
         p->kill();
 }
 
+// See runOnce: a bash `read` that shows its -p question even where its input
+// is not a terminal. Options are read as bash reads them (-rp "x", -p"x",
+// -n 1 -p "x"); what it is given goes on to the real read unchanged.
+const char kReadPrompt[] = R"BASH(read() {
+    case " $* " in *" -"*p*) ;; *) builtin read "$@"; return ;; esac
+    local __jp= __ja= __jv= __jc= __ji=0 __jn=0 __jargs=("$@")
+    while [ "$__jn" -lt "${#__jargs[@]}" ]; do
+        __ja=${__jargs[__jn]}
+        case $__ja in --) break ;; -?*) ;; *) break ;; esac
+        __ji=1
+        while [ "$__ji" -lt "${#__ja}" ]; do
+            __jc=${__ja:__ji:1}
+            case $__jc in
+                [adinNptu])
+                    if [ $((__ji + 1)) -lt "${#__ja}" ]; then __jv=${__ja:__ji+1}; else __jn=$((__jn + 1)); __jv=${__jargs[__jn]}; fi
+                    [ "$__jc" = p ] && __jp=$__jv
+                    break ;;
+            esac
+            __ji=$((__ji + 1))
+        done
+        __jn=$((__jn + 1))
+    done
+    if [ -n "$__jp" ] && [ ! -t 0 ]; then printf '%s' "$__jp" >&2; fi
+    builtin read "$@"
+}
+if [ -n "$JOTTER_BASH_ENV" ]; then . "$JOTTER_BASH_ENV"; fi
+)BASH";
+
 // A last line that asks something and waits for the answer: a password
 // (secret), or yes or no. Escape sequences already taken out.
 bool asksSecret(const QString &line)
@@ -757,7 +785,24 @@ void Kernel::runOnce(Job *job)
         m_printed += printed.size();
     });
     p->setWorkingDirectory(cwd);
-    p->setProcessEnvironment(cellEnvironment(QProcessEnvironment::systemEnvironment()));
+    QProcessEnvironment env = cellEnvironment(QProcessEnvironment::systemEnvironment());
+    if (m_inputOpen && (name == "bash" || name == "sh")) {
+        // bash's `read -p` shows its question only when its input is a
+        // terminal, and here it is not: without it there would be nothing to
+        // see that the cell is asking. BASH_ENV (which bash reads before the
+        // cell, and before any script the cell runs) puts a `read` in front
+        // of the real one that shows it. Whatever BASH_ENV the user had is
+        // read after it.
+        QFile prelude(job->tmp + "/jotter-read.sh");
+        if (prelude.open(QIODevice::WriteOnly)) {
+            prelude.write(kReadPrompt);
+            prelude.close();
+            if (env.contains("BASH_ENV"))
+                env.insert("JOTTER_BASH_ENV", env.value("BASH_ENV"));
+            env.insert("BASH_ENV", prelude.fileName());
+        }
+    }
+    p->setProcessEnvironment(env);
     const QString code = job->code;
     connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p, out, name, code](int exit, QProcess::ExitStatus status) {
         if (p != m_once)

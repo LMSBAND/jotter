@@ -683,6 +683,27 @@ static void test_kernel()
     results.remove(base, results.size() - base);
 #endif
 
+#ifdef Q_OS_WIN
+    if (Kernel::canRun("bash")) {   // no terminal there: a question the cell's last line asks, and then waits at
+        QVector<QPair<QString, bool>> asked;
+        auto answering = QObject::connect(&k, &Kernel::passwordWanted, [&](const QString &prompt, bool secret) {
+            asked.append({prompt, secret});
+            k.answerPassword("s3 cret");
+        });
+        k.setPasswordPrompt(true);
+        run("bash", "read -p \"Go on? [y/N] \" x; echo \"got $x\"");                 // bash shows it although its input is a pipe
+        run("bash", "read -rsp 'Password: ' x; echo; echo \"got $x\"");
+        CHECK(wait(base + 2));
+        k.setPasswordPrompt(false);
+        QObject::disconnect(answering);
+        CHECK(asked.size() == 2 && asked.value(0) == qMakePair(QString("Go on? [y/N]"), false)
+              && asked.value(1) == qMakePair(QString("Password:"), true));
+        CHECK(text(base).endsWith("got s3 cret\n"));
+        CHECK(text(base + 1).endsWith("got s3 cret\n"));
+        results.remove(base, results.size() - base);
+    }
+#endif
+
     // a cell that prints \x1e (the start of the kernel's own records) gets it as text, and finishes;
     // `!` at the start of a line that continues a statement is Python, not a shell command
     run("python", "print('a\\x1eb\\x1e', end='')\nprint('c')");
