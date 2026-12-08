@@ -19,12 +19,13 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
@@ -56,8 +57,7 @@ QString familyOr(const QStringList &wanted, const QString &builtIn)
 }
 
 // The words broken into lines no wider than `width` (a line of their own
-// where they have one). A word too long for any line stays whole: the size
-// is then made smaller until it fits.
+// where they have one). A word too long for any line stays whole.
 QStringList wrap(const QString &text, const QFontMetricsF &metrics, qreal width)
 {
     QStringList lines;
@@ -78,6 +78,14 @@ QStringList wrap(const QString &text, const QFontMetricsF &metrics, qreal width)
     return lines;
 }
 
+qreal widest(const QStringList &lines, const QFontMetricsF &m)
+{
+    qreal w = 0;
+    for (const QString &line : lines)
+        w = qMax(w, m.horizontalAdvance(line));
+    return w;
+}
+
 // The largest size, from `start` down, at which the words fit in width x height.
 QFont fitted(const QString &family, const QString &text, qreal width, qreal height, qreal start, QStringList *lines)
 {
@@ -86,22 +94,19 @@ QFont fitted(const QString &family, const QString &text, qreal width, qreal heig
         font.setPixelSize(qMax(8, qRound(size)));
         const QFontMetricsF m(font);
         *lines = wrap(text, m, width);
-        qreal widest = 0;
-        for (const QString &line : *lines)
-            widest = qMax(widest, m.horizontalAdvance(line));
-        if ((widest <= width && lines->size() * m.lineSpacing() <= height) || font.pixelSize() <= 8)
+        if ((widest(*lines, m) <= width && lines->size() * m.lineSpacing() <= height) || font.pixelSize() <= 8)
             return font;
     }
 }
 
-// White letters with a black edge, each line centred; `top` is where the first line's top goes.
-void outlined(QPainter &p, const QFont &font, const QStringList &lines, qreal width, qreal top)
+// White letters with a black edge, each line centred in `box`.
+void outlined(QPainter &p, const QFont &font, const QStringList &lines, const QRectF &box)
 {
     const QFontMetricsF m(font);
     QPainterPath path;
-    qreal y = top + m.ascent();
+    qreal y = box.top() + m.ascent();
     for (const QString &line : lines) {
-        path.addText((width - m.horizontalAdvance(line)) / 2, y, font, line);
+        path.addText(box.left() + (box.width() - m.horizontalAdvance(line)) / 2, y, font, line);
         y += m.lineSpacing();
     }
     QPen edge(Qt::black, qMax(2.0, font.pixelSize() / 7.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
@@ -110,6 +115,13 @@ void outlined(QPainter &p, const QFont &font, const QStringList &lines, qreal wi
 }
 
 }  // namespace
+
+MemeSpec MemeSpec::classic(const QString &top, const QString &bottom)
+{
+    MemeSpec spec;
+    spec.texts = {MemeText{top, {0.5, 0.0}, 0}, MemeText{bottom, {0.5, 1.0}, 0}};     // (kept inside the picture: see renderMeme)
+    return spec;
+}
 
 QString memeFamily(MemeSpec::Style style)
 {
@@ -127,12 +139,13 @@ QString memeFont(const QString &name)
     return familyOr({"Impact"}, "anton/Anton-Regular.ttf");
 }
 
-QImage renderMeme(const QImage &source, const MemeSpec &spec)
+QImage renderMeme(const QImage &source, const MemeSpec &spec, MemeLayout *layout)
 {
     if (source.isNull())
         return QImage();
-    // Big enough for the letters to be crisp, small enough for a document.
-    QImage picture = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    // The part used, big enough for the letters to be crisp and small enough for a document.
+    const QRect crop = spec.crop.isEmpty() ? source.rect() : spec.crop.intersected(source.rect());
+    QImage picture = source.copy(crop.isEmpty() ? source.rect() : crop).convertToFormat(QImage::Format_ARGB32_Premultiplied);
     const int longest = qMax(picture.width(), picture.height());
     if (longest > 1200)
         picture = picture.scaled(picture.size() * (1200.0 / longest), Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -142,47 +155,210 @@ QImage renderMeme(const QImage &source, const MemeSpec &spec)
     const QString family = spec.family.isEmpty() ? memeFamily(spec.style) : spec.family;
     auto words = [&](const QString &text) { return (spec.capitals ? text.toUpper() : text).trimmed(); };
 
-    if (spec.style == MemeSpec::Caption) {
-        // The newer kind: the words on white, above the picture.
-        const QString text = words(spec.top);
-        const qreal pad = qRound(w * 0.045);
-        QStringList lines;
-        QFont font = fitted(family, text, w - 2 * pad, h * 0.6, qMax(16.0, w / 17), &lines);
-        const QFontMetricsF m(font);
-        const int bar = text.isEmpty() ? 0 : qRound(2 * pad + lines.size() * m.lineSpacing());
-        QImage out(int(w), int(h) + bar, QImage::Format_ARGB32_Premultiplied);
-        out.fill(Qt::white);
-        QPainter p(&out);
-        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
-        p.drawImage(0, bar, picture);
-        p.setFont(font);
+    // The newer kind: a caption on white, above the picture.
+    int bar = 0;
+    QStringList captionLines;
+    QFont captionFont;
+    const qreal pad = qRound(w * 0.045);
+    const QString caption = spec.style == MemeSpec::Caption ? words(spec.caption) : QString();
+    if (!caption.isEmpty()) {
+        const QString captionFamily = spec.family.isEmpty() ? memeFamily(MemeSpec::Caption) : spec.family;
+        captionFont = fitted(captionFamily, caption, w - 2 * pad, h * 0.6, qMax(16.0, w / 17), &captionLines);
+        bar = qRound(2 * pad + captionLines.size() * QFontMetricsF(captionFont).lineSpacing());
+    }
+    QImage out(int(w), int(h) + bar, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::white);
+    QPainter p(&out);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+    p.drawImage(0, bar, picture);
+    if (!caption.isEmpty()) {
+        const QFontMetricsF m(captionFont);
+        p.setFont(captionFont);
         p.setPen(Qt::black);
         qreal y = pad + m.ascent();
-        for (const QString &line : lines) {
+        for (const QString &line : captionLines) {
             p.drawText(QPointF(pad, y), line);
             y += m.lineSpacing();
         }
-        return out;
+    }
+    const QRectF area(0, bar, w, h);
+    if (layout) {
+        layout->picture = area;
+        layout->texts.clear();
+        layout->sizes.clear();
     }
 
-    // The classic kind: white capitals with a black edge, at the top and at the bottom.
-    QImage out = picture;
-    QPainter p(&out);
-    p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
-    const qreal margin = h * 0.03, width = w * 0.92, room = h * 0.3, start = qMin(h / 7, w / 6);
-    const QString top = words(spec.top), bottom = words(spec.bottom);
-    if (!top.isEmpty()) {
+    // The words on the picture: each as big as asked, or as big as fits, its
+    // middle where it was put, and all of it kept on the picture.
+    const qreal margin = h * 0.03, width = w * 0.92;
+    for (const MemeText &t : spec.texts) {
+        const QString text = words(t.text);
         QStringList lines;
-        const QFont font = fitted(family, top, width, room, start, &lines);
-        outlined(p, font, lines, w, margin);
-    }
-    if (!bottom.isEmpty()) {
-        QStringList lines;
-        const QFont font = fitted(family, bottom, width, room, start, &lines);
+        QFont font(family);
+        if (t.size > 0) {
+            font.setPixelSize(qMax(6, qRound(t.size * h)));
+            lines = wrap(text, QFontMetricsF(font), width);
+        } else {
+            font = fitted(family, text, width, h * 0.3, qMin(h / 7, w / 6), &lines);
+        }
         const QFontMetricsF m(font);
-        outlined(p, font, lines, w, h - margin - lines.size() * m.lineSpacing());
+        const QSizeF size(qMax(widest(lines, m), m.averageCharWidth()), qMax(1, lines.size()) * m.lineSpacing());
+        QRectF box(QPointF(t.at.x() * w - size.width() / 2, bar + t.at.y() * h - size.height() / 2), size);
+        // Kept on the picture (and off its very edge); one too big for it is centred on it.
+        auto keep = [](qreal at, qreal length, qreal from, qreal room, qreal edge) {
+            if (length >= room)
+                return from + (room - length) / 2;
+            edge = qMin(edge, (room - length) / 2);
+            return qBound(from + edge, at, from + room - edge - length);
+        };
+        box.moveLeft(keep(box.left(), box.width(), 0, w, 0));
+        box.moveTop(keep(box.top(), box.height(), area.top(), h, margin));
+        if (!text.isEmpty())
+            outlined(p, font, lines, box);
+        if (layout) {
+            layout->texts.append(box);
+            layout->sizes.append(font.pixelSize());
+        }
     }
     return out;
+}
+
+// ---- the canvas -----------------------------------------------------------------
+
+MemeCanvas::MemeCanvas(QWidget *parent) : QWidget(parent)
+{
+    setMinimumSize(440, 360);
+    setMouseTracking(true);
+}
+
+void MemeCanvas::showMeme(const QImage &meme, const MemeLayout &layout, int selected)
+{
+    m_cropping = false;
+    m_image = meme;
+    m_layout = layout;
+    m_selected = selected;
+    update();
+}
+
+void MemeCanvas::showCrop(const QImage &picture, const QRect &crop)
+{
+    m_cropping = true;
+    m_image = picture;
+    m_crop = crop.isEmpty() ? picture.rect() : crop;
+    update();
+}
+
+QRectF MemeCanvas::target() const
+{
+    if (m_image.isNull())
+        return QRectF();
+    QSizeF size = m_image.size();
+    size.scale(QSizeF(this->size()) - QSizeF(8, 8), Qt::KeepAspectRatio);
+    return QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+}
+
+QPointF MemeCanvas::toImage(const QPointF &widget) const
+{
+    const QRectF t = target();
+    if (t.isEmpty())
+        return QPointF();
+    return (widget - t.topLeft()) * (m_image.width() / t.width());
+}
+
+void MemeCanvas::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    if (m_image.isNull()) {
+        p.setPen(palette().color(QPalette::PlaceholderText));
+        p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, tr("Open a picture, paste one, or pick a template."));
+        return;
+    }
+    const QRectF t = target();
+    p.drawImage(t, m_image);
+    const qreal scale = t.width() / m_image.width();
+    auto toWidget = [&](const QRectF &r) { return QRectF(t.topLeft() + r.topLeft() * scale, r.size() * scale); };
+    if (m_cropping) {
+        // What is left out, dimmed; what is used, outlined.
+        const QRectF kept = toWidget(m_crop);
+        QPainterPath outside;
+        outside.addRect(t);
+        outside.addRect(kept);
+        p.fillPath(outside, QColor(0, 0, 0, 150));
+        p.setPen(QPen(Qt::white, 1, Qt::DashLine));
+        p.drawRect(kept.adjusted(0, 0, -1, -1));
+        return;
+    }
+    for (int i = 0; i < m_layout.texts.size(); ++i) {
+        const QRectF box = toWidget(m_layout.texts[i]).adjusted(-4, -2, 4, 2);
+        if (i == m_selected) {
+            p.setPen(QPen(QColor(80, 160, 255), 2, Qt::DashLine));
+            p.drawRect(box);
+        } else {
+            p.setPen(QPen(QColor(255, 255, 255, 110), 1, Qt::DotLine));
+            p.drawRect(box);
+        }
+    }
+}
+
+void MemeCanvas::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton || m_image.isNull())
+        return;
+    const QPointF at = toImage(e->localPos());
+    if (m_cropping) {
+        m_marking = true;
+        m_cropFrom = at;
+        return;
+    }
+    m_drag = -1;
+    for (int i = m_layout.texts.size() - 1; i >= 0; --i) {     // the one drawn last is on top
+        if (m_layout.texts[i].adjusted(-6, -6, 6, 6).contains(at)) {
+            m_drag = i;
+            m_grab = m_layout.texts[i].center() - at;
+            break;
+        }
+    }
+    if (picked)
+        picked(m_drag);
+}
+
+void MemeCanvas::mouseMoveEvent(QMouseEvent *e)
+{
+    const QPointF at = toImage(e->localPos());
+    if (m_cropping) {
+        setCursor(Qt::CrossCursor);
+        if (m_marking) {
+            m_crop = QRectF(m_cropFrom, at).normalized().toAlignedRect().intersected(m_image.rect());
+            update();
+        }
+        return;
+    }
+    if (m_drag < 0) {
+        bool over = false;
+        for (const QRectF &box : m_layout.texts)
+            over = over || box.adjusted(-6, -6, 6, 6).contains(at);
+        setCursor(over ? Qt::SizeAllCursor : Qt::ArrowCursor);
+        return;
+    }
+    const QRectF area = m_layout.picture;
+    const QPointF middle = at + m_grab;
+    if (moved && !area.isEmpty())
+        moved(m_drag, QPointF(qBound(0.0, (middle.x() - area.left()) / area.width(), 1.0),
+                              qBound(0.0, (middle.y() - area.top()) / area.height(), 1.0)));
+}
+
+void MemeCanvas::mouseReleaseEvent(QMouseEvent *)
+{
+    if (m_cropping && m_marking) {
+        m_marking = false;
+        if (m_crop.width() < 8 || m_crop.height() < 8)      // a click, not a box: all of it again
+            m_crop = m_image.rect();
+        update();
+        if (cropped)
+            cropped(m_crop == m_image.rect() ? QRect() : m_crop);
+    }
+    m_drag = -1;
 }
 
 // ---- the dialog ----------------------------------------------------------------
@@ -194,7 +370,7 @@ QString cacheDir()
 }
 }  // namespace
 
-MemeDialog::MemeDialog(QWidget *parent) : QDialog(parent)
+MemeDialog::MemeDialog(QWidget *parent) : QDialog(parent), m_spec(MemeSpec::classic())
 {
     setWindowTitle(tr("Insert Meme"));
     auto *layout = new QHBoxLayout(this);
@@ -219,37 +395,56 @@ MemeDialog::MemeDialog(QWidget *parent) : QDialog(parent)
     m_templates->setResizeMode(QListView::Adjust);
     m_templates->setMovement(QListView::Static);
     m_templates->setWordWrap(true);
-    m_templates->setMinimumWidth(400);
+    m_templates->setMinimumWidth(380);
     left->addWidget(m_templates, 1);
     m_fetch = new QPushButton(tr("Get the Popular Templates (from imgflip.com)"), this);
     left->addWidget(m_fetch);
     m_note = new QLabel(this);
     m_note->setWordWrap(true);
     left->addWidget(m_note);
-    layout->addLayout(left, 1);
+    layout->addLayout(left, 2);
 
-    // Right: the words, and how it looks.
+    // Right: the meme, to drag the words about on, and what they say.
     auto *right = new QVBoxLayout;
-    m_preview = new QLabel(tr("Open a picture, paste one, or pick a template."), this);
-    m_preview->setAlignment(Qt::AlignCenter);
-    m_preview->setMinimumSize(440, 360);
-    m_preview->setFrameShape(QFrame::StyledPanel);
-    right->addWidget(m_preview, 1);
+    m_canvas = new MemeCanvas(this);
+    m_canvas->setObjectName("memeCanvas");
+    right->addWidget(m_canvas, 1);
+    auto *tools = new QHBoxLayout;
+    auto *add = new QPushButton(tr("Add Text"), this);
+    m_remove = new QPushButton(tr("Remove Text"), this);
+    m_crop = new QPushButton(tr("Crop"), this);
+    m_crop->setCheckable(true);
+    m_crop->setToolTip(tr("Drag over the part of the picture to keep. A click keeps all of it."));
+    tools->addWidget(add);
+    tools->addWidget(m_remove);
+    tools->addStretch();
+    tools->addWidget(m_crop);
+    right->addLayout(tools);
     auto *form = new QFormLayout;
     m_style = new QComboBox(this);
-    m_style->addItem(tr("Classic: words on the picture, top and bottom"));
+    m_style->addItem(tr("Classic: the words on the picture"));
     m_style->addItem(tr("Caption: words on white above the picture"));
     form->addRow(tr("Style:"), m_style);
+    m_caption = new QLineEdit(this);
+    form->addRow(tr("Caption:"), m_caption);
+    m_which = new QComboBox(this);
+    form->addRow(tr("Text box:"), m_which);
+    m_text = new QLineEdit(this);
+    m_text->setPlaceholderText(tr("What it says (drag it on the picture to move it)"));
+    form->addRow(tr("Text:"), m_text);
+    m_size = new QSpinBox(this);
+    m_size->setRange(0, 600);
+    m_size->setSuffix(tr(" px"));
+    m_size->setSpecialValueText(tr("As big as fits"));
+    m_size->setKeyboardTracking(false);     // a number typed counts when it is all there
+    m_size->setToolTip(tr("The size of this box's letters. All the way down: as big as fits."));
+    form->addRow(tr("Size:"), m_size);
     m_font = new QComboBox(this);
     m_font->addItem(tr("Impact (the classic)"), "impact");
     m_font->addItem(tr("Arial (captions)"), "caption");
     m_font->addItem(tr("Comic"), "comic");
     m_font->addItem(tr("Typewriter"), "typewriter");
     form->addRow(tr("Lettering:"), m_font);
-    m_top = new QLineEdit(this);
-    m_bottom = new QLineEdit(this);
-    form->addRow(tr("Top text:"), m_top);
-    form->addRow(tr("Bottom text:"), m_bottom);
     m_capitals = new QCheckBox(tr("ALL CAPITALS"), this);
     m_capitals->setChecked(true);
     form->addRow(QString(), m_capitals);
@@ -258,24 +453,70 @@ MemeDialog::MemeDialog(QWidget *parent) : QDialog(parent)
     m_insert = buttons->addButton(tr("Insert"), QDialogButtonBox::AcceptRole);
     m_insert->setEnabled(false);
     right->addWidget(buttons);
-    layout->addLayout(right, 1);
+    layout->addLayout(right, 3);
 
     connect(open, &QPushButton::clicked, this, &MemeDialog::openPicture);
     connect(paste, &QPushButton::clicked, this, &MemeDialog::pastePicture);
-    connect(m_fetch, &QPushButton::clicked, this, [this] { loadTemplates(); });
+    connect(m_fetch, &QPushButton::clicked, this, &MemeDialog::loadTemplates);
     connect(m_find, &QLineEdit::textChanged, this, &MemeDialog::filterTemplates);
     connect(m_templates, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
         if (item)
             setPicture(QImage(item->data(Qt::UserRole).toString()));
     });
+    connect(add, &QPushButton::clicked, this, &MemeDialog::addText);
+    connect(m_remove, &QPushButton::clicked, this, &MemeDialog::removeText);
+    connect(m_crop, &QPushButton::toggled, this, [this](bool on) {
+        if (on && !m_picture.isNull())
+            m_canvas->showCrop(m_picture, m_spec.crop);
+        else
+            refresh();
+    });
     connect(m_style, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MemeDialog::styleChanged);
+    connect(m_which, QOverload<int>::of(&QComboBox::activated), this, &MemeDialog::select);
+    connect(m_caption, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_spec.caption = text;
+        refresh();
+    });
+    connect(m_text, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_selected < 0 || m_selected >= m_spec.texts.size())
+            return;
+        m_spec.texts[m_selected].text = text;
+        m_which->setItemText(m_selected, text.trimmed().isEmpty() ? tr("Text %1 (empty)").arg(m_selected + 1) : text.trimmed());
+        refresh();
+    });
+    connect(m_size, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int px) {
+        if (m_selected < 0 || m_selected >= m_spec.texts.size() || m_layout.picture.height() <= 0)
+            return;
+        MemeText &t = m_spec.texts[m_selected];
+        if (t.size <= 0 && px == 1) {       // the arrow up from "as big as fits": a step up from the size it was drawn at
+            px = m_layout.sizes.value(m_selected, 40) + 2;
+            QSignalBlocker quiet(m_size);
+            m_size->setValue(px);
+        }
+        t.size = px / m_layout.picture.height();
+        refresh();
+    });
     connect(m_font, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MemeDialog::refresh);
-    connect(m_top, &QLineEdit::textChanged, this, &MemeDialog::refresh);
-    connect(m_bottom, &QLineEdit::textChanged, this, &MemeDialog::refresh);
     connect(m_capitals, &QCheckBox::toggled, this, &MemeDialog::refresh);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    resize(980, 620);
+
+    m_canvas->picked = [this](int index) {
+        if (index >= 0)
+            select(index);
+    };
+    m_canvas->moved = [this](int index, QPointF at) {
+        if (index < 0 || index >= m_spec.texts.size())
+            return;
+        m_spec.texts[index].at = at;
+        refresh();
+    };
+    m_canvas->cropped = [this](QRect crop) { m_spec.crop = crop; };
+
+    m_caption->setEnabled(false);
+    listTexts();
+    select(0);
+    resize(1080, 680);
 
     // Fetched before: they are on this computer, and come up without asking anyone.
     if (QFile::exists(cacheDir() + "/templates.json"))
@@ -295,10 +536,8 @@ MemeDialog::~MemeDialog()
 
 MemeSpec MemeDialog::spec() const
 {
-    MemeSpec s;
+    MemeSpec s = m_spec;
     s.style = m_style->currentIndex() == 1 ? MemeSpec::Caption : MemeSpec::Classic;
-    s.top = m_top->text();
-    s.bottom = s.style == MemeSpec::Classic ? m_bottom->text() : QString();
     s.family = memeFont(m_font->currentData().toString());
     s.capitals = m_capitals->isChecked();
     return s;
@@ -311,11 +550,12 @@ QImage MemeDialog::meme() const
 
 QString MemeDialog::words() const
 {
-    const MemeSpec s = spec();
     QStringList said;
-    for (const QString &text : {s.top.trimmed(), s.bottom.trimmed()})
-        if (!text.isEmpty())
-            said << text;
+    if (m_style->currentIndex() == 1 && !m_spec.caption.trimmed().isEmpty())
+        said << m_spec.caption.trimmed();
+    for (const MemeText &t : m_spec.texts)
+        if (!t.text.trimmed().isEmpty())
+            said << t.text.trimmed();
     return said.join(" / ");
 }
 
@@ -355,27 +595,90 @@ void MemeDialog::setPicture(const QImage &image)
     if (image.isNull())
         return;
     m_picture = image;
+    m_spec.crop = QRect();      // (another picture: none of the old one's crop)
     m_insert->setEnabled(true);
-    refresh();
+    if (m_crop->isChecked())
+        m_canvas->showCrop(m_picture, m_spec.crop);
+    else
+        refresh();
 }
 
 void MemeDialog::styleChanged()
 {
-    m_bottom->setEnabled(m_style->currentIndex() == 0);
-    m_font->setCurrentIndex(m_style->currentIndex() == 1 ? 1 : 0);      // the style's own lettering
-    m_capitals->setChecked(m_style->currentIndex() == 0);
+    const bool caption = m_style->currentIndex() == 1;
+    m_caption->setEnabled(caption);
+    m_font->setCurrentIndex(caption ? 1 : 0);       // the style's own lettering
+    m_capitals->setChecked(!caption);
+    if (caption) {
+        // The words of a caption meme are above the picture: the top text, if
+        // it is still where a classic meme has it, becomes the caption.
+        if (m_spec.caption.isEmpty() && !m_spec.texts.isEmpty() && m_spec.texts.first().at == QPointF(0.5, 0.0)) {
+            m_caption->setText(m_spec.texts.first().text);
+            m_spec.texts.removeFirst();
+        }
+    }
+    listTexts();
+    select(qMin(m_selected, m_spec.texts.size() - 1));
     refresh();
+}
+
+void MemeDialog::listTexts()
+{
+    QSignalBlocker quiet(m_which);
+    m_which->clear();
+    for (int i = 0; i < m_spec.texts.size(); ++i) {
+        const QString text = m_spec.texts[i].text.trimmed();
+        m_which->addItem(text.isEmpty() ? tr("Text %1 (empty)").arg(i + 1) : text);
+    }
+    m_remove->setEnabled(!m_spec.texts.isEmpty());
+}
+
+void MemeDialog::select(int index)
+{
+    m_selected = index;
+    const bool any = index >= 0 && index < m_spec.texts.size();
+    m_text->setEnabled(any);
+    m_size->setEnabled(any);
+    {
+        QSignalBlocker quietWhich(m_which), quietText(m_text), quietSize(m_size);
+        m_which->setCurrentIndex(any ? index : -1);
+        m_text->setText(any ? m_spec.texts[index].text : QString());
+        m_size->setValue(any && m_spec.texts[index].size > 0 ? qRound(m_spec.texts[index].size * m_layout.picture.height()) : 0);
+    }
+    if (any)
+        m_text->setFocus();
+    if (!m_crop->isChecked())
+        refresh();
+}
+
+void MemeDialog::addText()
+{
+    // In the middle, or a little below the last one added there, so that it can be seen.
+    QPointF at(0.5, 0.5);
+    for (const MemeText &t : m_spec.texts)
+        if (qAbs(t.at.x() - at.x()) < 0.01 && qAbs(t.at.y() - at.y()) < 0.01)
+            at.ry() = qMin(0.95, at.y() + 0.12);
+    m_spec.texts.append(MemeText{QString(), at, 0});
+    listTexts();
+    m_crop->setChecked(false);
+    select(m_spec.texts.size() - 1);
+}
+
+void MemeDialog::removeText()
+{
+    if (m_selected < 0 || m_selected >= m_spec.texts.size())
+        return;
+    m_spec.texts.remove(m_selected);
+    listTexts();
+    select(qMin(m_selected, m_spec.texts.size() - 1));
 }
 
 void MemeDialog::refresh()
 {
-    if (m_picture.isNull())
+    if (m_picture.isNull() || m_crop->isChecked())
         return;
-    const QImage shown = meme();
-    const qreal ratio = devicePixelRatioF();
-    QPixmap pixmap = QPixmap::fromImage(shown.scaled(m_preview->contentsRect().size() * ratio, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    pixmap.setDevicePixelRatio(ratio);
-    m_preview->setPixmap(pixmap);
+    const QImage shown = renderMeme(m_picture, spec(), &m_layout);
+    m_canvas->showMeme(shown, m_layout, m_selected);
 }
 
 // The templates, from the helper (data/meme_worker.py) as it gets them: the

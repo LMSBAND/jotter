@@ -906,12 +906,13 @@ static void test_meme()
 {
     QImage picture(600, 400, QImage::Format_RGB32);
     picture.fill(QColor(40, 90, 160));
-    MemeSpec spec;
-    spec.top = "one does not simply";
-    spec.bottom = "write a meme generator";
+    MemeSpec spec = MemeSpec::classic("one does not simply", "write a meme generator");
     CHECK(!memeFamily(MemeSpec::Classic).isEmpty() && !memeFamily(MemeSpec::Caption).isEmpty());
-    const QImage classic = renderMeme(picture, spec);
+    MemeLayout layout;
+    const QImage classic = renderMeme(picture, spec, &layout);
     CHECK_EQ(classic.size(), QSize(600, 400));
+    CHECK(layout.texts.size() == 2 && layout.texts[0].top() >= 0 && layout.texts[1].bottom() <= 400
+          && layout.texts[0].bottom() < layout.texts[1].top());      // on the picture, top and bottom
     auto count = [](const QImage &image, const QRect &area, QRgb colour) {
         int n = 0;
         for (int y = area.top(); y <= area.bottom(); ++y)
@@ -926,23 +927,78 @@ static void test_meme()
     CHECK_EQ(count(classic, QRect(0, 180, 600, 40), qRgb(255, 255, 255)), 0);
 
     // a long line is made smaller, and broken, to fit
-    spec.top = QString("so many words that they cannot possibly fit on one line of this picture at all ").repeated(2);
-    spec.bottom.clear();
+    spec = MemeSpec::classic(QString("so many words that they cannot possibly fit on one line of this picture at all ").repeated(2));
     const QImage crowded = renderMeme(picture, spec);
     CHECK_EQ(count(crowded, QRect(0, 300, 600, 100), qRgb(255, 255, 255)), 0);
     CHECK(count(crowded, QRect(0, 0, 600, 130), qRgb(255, 255, 255)) > 500);
 
+    // a text of its own size, wherever it was put; one put past the edge stays on the picture
+    spec = MemeSpec();
+    spec.texts = {MemeText{"hi", QPointF(0.25, 0.5), 0.1}, MemeText{"edge", QPointF(1.0, 1.0), 0.1}};
+    renderMeme(picture, spec, &layout);
+    CHECK_EQ(layout.sizes.value(0), 40);
+    CHECK(qAbs(layout.texts[0].center().x() - 150) < 2 && qAbs(layout.texts[0].center().y() - 200) < 2);
+    CHECK(layout.texts[1].right() <= 600 && layout.texts[1].bottom() <= 400 && layout.texts[1].right() > 500);
+    spec.texts[0].size = 0.2;
+    renderMeme(picture, spec, &layout);
+    CHECK_EQ(layout.sizes.value(0), 80);
+
+    // cropped: only that part of the picture, made big enough again
+    QImage halves(600, 400, QImage::Format_RGB32);
+    halves.fill(Qt::red);
+    QPainter(&halves).fillRect(300, 0, 300, 400, Qt::green);
+    spec = MemeSpec();
+    spec.crop = QRect(300, 0, 300, 400);
+    const QImage cropped = renderMeme(halves, spec);
+    CHECK_EQ(cropped.size(), QSize(500, 667));
+    CHECK_EQ(count(cropped, cropped.rect(), qRgb(255, 0, 0)), 0);
+
     // a caption: white above the picture, black words on it
+    spec = MemeSpec();
     spec.style = MemeSpec::Caption;
-    spec.top = "me explaining memes to my computer";
-    const QImage caption = renderMeme(picture, spec);
+    spec.caption = "me explaining memes to my computer";
+    const QImage caption = renderMeme(picture, spec, &layout);
     CHECK(caption.width() == 600 && caption.height() > 400);
     const int bar = caption.height() - 400;
+    CHECK_EQ(qRound(layout.picture.top()), bar);
     CHECK(count(caption, QRect(0, 0, 600, bar), qRgb(0, 0, 0)) > 100);
     CHECK_EQ(caption.pixel(300, bar + 200) & 0xffffff, picture.pixel(300, 200) & 0xffffff);
 
     // small pictures are made bigger first, so the letters are not blurry
     CHECK_EQ(renderMeme(picture.scaled(200, 100), MemeSpec()).width(), 500);
+
+    // the dialog: a text dragged on the meme goes where it was dragged; Add Text adds one
+    MemeDialog dialog;
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.show();
+    QApplication::processEvents();
+    QApplication::clipboard()->setImage(picture);
+    for (QPushButton *b : dialog.findChildren<QPushButton *>())
+        if (b->text() == "Paste Picture")
+            b->click();
+    auto *text = dialog.findChildren<QLineEdit *>().value(2);       // (find, caption, text)
+    CHECK(text && text->isEnabled());
+    text->setText("top words");
+    auto *canvas = dialog.findChild<QWidget *>("memeCanvas");
+    CHECK(canvas);
+    const QImage before = dialog.meme();
+    // the top text is near the canvas's top, in the middle: drag it down to the middle
+    const QPoint top(canvas->width() / 2, canvas->height() / 2 - int(canvas->height() * 0.38));
+    QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, top);
+    QMouseEvent move(QEvent::MouseMove, QPointF(canvas->width() / 2, canvas->height() / 2), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &move);
+    QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(canvas->width() / 2, canvas->height() / 2));
+    const QImage after = dialog.meme();
+    CHECK(count(before, QRect(0, 0, 600, 80), qRgb(255, 255, 255)) > 300);
+    CHECK_EQ(count(after, QRect(0, 0, 600, 80), qRgb(255, 255, 255)), 0);
+    CHECK(count(after, QRect(0, 160, 600, 80), qRgb(255, 255, 255)) > 300);
+    auto *which = dialog.findChildren<QComboBox *>().value(1);      // (style, which text, lettering)
+    CHECK(which && which->count() == 2);
+    for (QPushButton *b : dialog.findChildren<QPushButton *>())
+        if (b->text() == "Add Text")
+            b->click();
+    CHECK(which->count() == 3 && which->currentIndex() == 2);
+    CHECK_EQ(dialog.words(), QString("top words"));
 }
 
 // Code cells: indentation, running, output placement, staying separate from prose.
