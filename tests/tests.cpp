@@ -999,6 +999,17 @@ static void test_meme()
             b->click();
     CHECK(which->count() == 3 && which->currentIndex() == 2);
     CHECK_EQ(dialog.words(), QString("top words"));
+
+    // in the document, a meme is as wide as half the page, not as wide as it is
+    Typist t;
+    t.ed.loadMarkdown("x\n");
+    t.ed.moveCursor(QTextCursor::End);
+    t.ed.insertImage(picture, "a meme", 0.5);
+    QTextCursor c(t.ed.document());
+    c.movePosition(QTextCursor::End);
+    const qreal width = c.charFormat().doubleProperty(PWidth);
+    CHECK(width > 0 && width <= picture.width());
+    CHECK(t.md().contains("width=\""));
 }
 
 // Code cells: indentation, running, output placement, staying separate from prose.

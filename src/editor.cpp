@@ -12,6 +12,11 @@
 #include <QClipboard>
 #include <QCompleter>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QFileInfo>
 #include <QHelpEvent>
 #include <QImageReader>
@@ -1744,6 +1749,39 @@ void Editor::mouseDoubleClickEvent(QMouseEvent *e)
     QTextEdit::mouseDoubleClickEvent(e);
 }
 
+// A picture of the document's, saved on its own: a JPG (on white, as JPGs
+// have nothing to see through) or a PNG, as the name chosen ends.
+static void savePicture(QWidget *parent, const QImage &picture, const QString &alt)
+{
+    QSettings settings;
+    QString name = alt.left(60);
+    name.replace(QRegularExpression("[^\\w\\- ]+"), " ");
+    name = name.simplified();
+    const QString dir = settings.value("pictureDir", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).toString();
+    QString filter = QObject::tr("JPEG picture (*.jpg *.jpeg)");
+    const QString png = QObject::tr("PNG picture (*.png)");
+    QString path = QFileDialog::getSaveFileName(parent, QObject::tr("Save Picture"),
+                                                dir + "/" + (name.isEmpty() ? QObject::tr("picture") : name) + ".jpg",
+                                                filter + ";;" + png, &filter);
+    if (path.isEmpty())
+        return;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool asPng = suffix == "png" || (suffix != "jpg" && suffix != "jpeg" && filter == png);
+    if (suffix != "png" && suffix != "jpg" && suffix != "jpeg")
+        path += asPng ? ".png" : ".jpg";
+    settings.setValue("pictureDir", QFileInfo(path).absolutePath());
+    QImage out = picture;
+    if (!asPng && out.hasAlphaChannel()) {
+        QImage flat(out.size(), QImage::Format_RGB32);
+        flat.setDevicePixelRatio(out.devicePixelRatio());
+        flat.fill(Qt::white);
+        QPainter(&flat).drawImage(0, 0, out);
+        out = flat;
+    }
+    if (!out.save(path, asPng ? "PNG" : "JPG", asPng ? -1 : 92))
+        QMessageBox::warning(parent, QObject::tr("Save Picture"), QObject::tr("Could not save %1.").arg(QDir::toNativeSeparators(path)));
+}
+
 void Editor::contextMenuEvent(QContextMenuEvent *e)
 {
     QMenu menu(this);
@@ -1793,7 +1831,21 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
     if (sel.objectType() == ObjFigure) {
         menu.addSeparator();
         const int pos = cur.selectionStart();
-        menu.addAction(tr("Original Size"), this, [this, pos] { setFigureWidth(pos, 0); })->setEnabled(sel.doubleProperty(PWidth) > 0);
+        QMenu *size = menu.addMenu(tr("Picture Size"));
+        const qreal page = availWidth(pos);
+        const struct { const char *name; qreal share; } sizes[] = {
+            {QT_TR_NOOP("Small"), 0.25}, {QT_TR_NOOP("Medium"), 0.5}, {QT_TR_NOOP("Large"), 0.75}, {QT_TR_NOOP("Full Width"), 1.0}};
+        for (const auto &s : sizes) {
+            const qreal width = qRound(page * s.share);
+            size->addAction(tr(s.name), this, [this, pos, width] { setFigureWidth(pos, width); });
+        }
+        size->addSeparator();
+        size->addAction(tr("Original Size"), this, [this, pos] { setFigureWidth(pos, 0); })->setEnabled(sel.doubleProperty(PWidth) > 0);
+        QImage picture;
+        m_images.info(sel.stringProperty(PSrc), &picture, nullptr);
+        const QString alt = sel.stringProperty(PAlt);
+        menu.addAction(tr("Copy Picture"), this, [picture] { QApplication::clipboard()->setImage(picture); })->setEnabled(!picture.isNull());
+        menu.addAction(tr("Save Picture As…"), this, [this, picture, alt] { savePicture(this, picture, alt); })->setEnabled(!picture.isNull());
     } else if (sel.objectType() == ObjMath) {
         menu.addSeparator();
         menu.addAction(tr("Edit Formula…"), this, [this] { editMath(); });

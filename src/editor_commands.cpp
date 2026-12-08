@@ -597,7 +597,7 @@ void Editor::insertImageFile(const QString &path)
     ensureCursorVisible();
 }
 
-void Editor::insertImage(const QImage &image, const QString &alt)
+void Editor::insertImage(const QImage &image, const QString &alt, qreal pageShare)
 {
     if (image.isNull() || verbatim(currentKind()))
         return;
@@ -605,7 +605,9 @@ void Editor::insertImage(const QImage &image, const QString &alt)
     QBuffer buffer(&data);
     buffer.open(QIODevice::WriteOnly);
     image.save(&buffer, "PNG");
-    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(m_store.addBytes(data), 0, alt));
+    // As wide as asked, as a share of the page, but never wider than it is.
+    const qreal width = pageShare > 0 ? qMin<qreal>(image.width(), qRound(availWidth(textCursor().position()) * pageShare)) : 0;
+    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(m_store.addBytes(data), width, alt));
     ensureCursorVisible();
 }
 

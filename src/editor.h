@@ -94,7 +94,7 @@ public slots:
     // inserting
     void insertCell(const QString &code = QString(), const QString &lang = QString(), bool run = false);
     void insertImageFile(const QString &path);
-    void insertImage(const QImage &image, const QString &alt = QString());
+    void insertImage(const QImage &image, const QString &alt = QString(), qreal pageShare = 0);
     void insertTable(int rows, int columns);
     void tableOp(const QString &op);        // row-above row-below col-left col-right del-row del-col del-table
     void editMath(bool display = false);    // the formula at the cursor, or a new one

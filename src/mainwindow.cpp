@@ -1510,7 +1510,7 @@ void MainWindow::insertMeme()
     const Kind kind = m_editor->currentKind();
     if (kind == Code || kind == Output || kind == Raw)
         m_editor->paragraphBelow();     // a picture goes in the text, not in a cell
-    m_editor->insertImage(meme, dialog.words());
+    m_editor->insertImage(meme, dialog.words(), 0.5);     // half the page: a meme is seen whole, without scrolling
 }
 
 void MainWindow::insertTable()
