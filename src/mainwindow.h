@@ -27,7 +27,8 @@ public:
     MainWindow();
     ~MainWindow() override;
     void open(const QString &path);     // a file that does not exist yet becomes a new document with that name
-    void offerRecovery();               // after a crash: bring back an unsaved, untitled document
+    void offerRecovery();               // after a crash: bring back the unsaved, untitled documents
+    void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
     static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
 
 protected:
@@ -76,6 +77,7 @@ private:
     void insertPicture();
     void insertTable();
     void insertPlot();
+    void insertMeme();
     void insertDatabase();
     void editEnvironment();
     bool openEnvironment(QString *text, bool mayForget);
@@ -97,7 +99,9 @@ private:
     QString m_path;
     QLocalServer *m_claim = nullptr;    // where this window answers for its file: there is one window to a file
     QString m_program;                  // the file is not a document but one cell's text, in this language ("": a document)
-    bool m_crlf = false;                // ...and its lines ended the Windows way
+    bool m_crlf = false;                // ...and its lines ended the Windows way,
+    QByteArray m_codec, m_bom;          // ...it was not in UTF-8 but this (see decodeText), and began with this mark,
+    int m_trailing = 1;                 // ...and ended in this many line ends
     QString m_shown;                    // the save the page was last set to, going through them
     QByteArray m_found;                 // the document as it was opened, until it is known to be among its saves
     QStringList m_foundPictures;

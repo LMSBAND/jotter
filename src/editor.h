@@ -94,7 +94,7 @@ public slots:
     // inserting
     void insertCell(const QString &code = QString(), const QString &lang = QString(), bool run = false);
     void insertImageFile(const QString &path);
-    void insertImage(const QImage &image);
+    void insertImage(const QImage &image, const QString &alt = QString());
     void insertTable(int rows, int columns);
     void tableOp(const QString &op);        // row-above row-below col-left col-right del-row del-col del-table
     void editMath(bool display = false);    // the formula at the cursor, or a new one
@@ -161,6 +161,7 @@ private:
     // typing
     void typeKey(QKeyEvent *e);
     bool handleEnter(QTextCursor &c);
+    bool guardOutput(QKeyEvent *e, QTextCursor &c);   // a key that would edit what a cell printed: eaten
     bool handleBackspace(QTextCursor &c);
     bool handleDelete(QTextCursor &c);
     void handleTab(QTextCursor &c, bool back);
@@ -197,7 +198,7 @@ private:
     bool tagAt(const QPoint &viewportPos, QTextBlock *head, int *part) const;
     void languageMenu(const QTextBlock &head, const QPoint &globalPos);
     void setCellLanguage(const QTextBlock &head, const QString &lang);
-    void enqueue(const QTextBlock &head);
+    bool enqueue(const QTextBlock &head);           // false: it cannot run here (it is not queued)
     void runNext();
     void finishRun(const QVector<Kernel::Item> &items, bool ok);
     void setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &items);
@@ -218,9 +219,20 @@ private:
     QVector<Tracked> m_boards;                      // the storyboard's frames as of the last edit, in document order
     QSet<int> m_boardJoins;                         // undo depths where an edit is done but its frames are not yet put right
     int m_undoDepth = 0;                            // how many steps could be undone after the last change
-    QVector<QTextCursor> m_queue;                   // cells waiting to run
-    QTextCursor m_running;
+    // A cell that is waiting to run, or running: where its first line starts
+    // and ends. Editing moves both along; a cell taken out by ordinary editing
+    // leaves them together, or not at the start of a cell, and so is not
+    // mistaken for the cell that now sits where it was.
+    struct RunRef {
+        QTextCursor start, end;
+        bool empty = false;         // its first line was empty (then only the start can tell)
+    };
+    RunRef runRef(const QTextBlock &head) const;
+    QTextBlock headOf(const RunRef &ref) const;      // the cell, or invalid if it is gone
+    QVector<RunRef> m_queue;                        // cells waiting to run
+    RunRef m_running;
     bool m_isRunning = false;
+    bool m_stopped = false;                         // Stop was pressed: the cell that ends now does not empty the queue
     QString m_lastLang = QStringLiteral("python");
     QCompleter *m_completer = nullptr;
     QStringListModel *m_offered = nullptr;

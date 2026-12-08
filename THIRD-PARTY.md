@@ -41,7 +41,7 @@ Where their source is:
 | | licence |
 | --- | --- |
 | Icons from KDE's [Breeze](https://invent.kde.org/frameworks/breeze-icons) theme (`data/icons/`), used where the desktop's theme lacks one | LGPL-3.0-or-later |
-| The text faces (`data/fonts/`): Atkinson Hyperlegible Next, Computer Modern Unicode, Comic Relief, Courier Prime, EB Garamond, Roboto, Source Serif 4 | SIL Open Font License 1.1; each face's licence is in its folder, and is installed with Jotter |
+| The text faces (`data/fonts/`): Anton (for memes), Atkinson Hyperlegible Next, Computer Modern Unicode, Comic Relief, Courier Prime, EB Garamond, Roboto, Source Serif 4 | SIL Open Font License 1.1; each face's licence is in its folder, and is installed with Jotter |
 
 They are files in this source tree, under their own licences there, and the
 program can be built again with others in their place.

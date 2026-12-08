@@ -13,6 +13,7 @@
 #include "model.h"
 #include "render.h"
 #include "storyboard.h"
+#include "meme.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -42,6 +43,8 @@
 #include <QPlainTextEdit>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCryptographicHash>
+#include <QTextCodec>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
@@ -77,6 +80,8 @@ static int g_failures = 0;
 
 static QString show(const QString &s) { QString t = s; return "\"" + t.replace('\n', "\\n") + "\""; }
 static QString show(int v) { return QString::number(v); }
+static QString show(const QByteArray &b) { return show(QString::fromLatin1(b.toPercentEncoding(" !\"#$&'()*+,-./:;<=>?@[]^_`{|}~\\"))); }
+static QString show(const QSize &s) { return QString("%1x%2").arg(s.width()).arg(s.height()); }
 
 static QString show(const Runs &runs)
 {
@@ -655,15 +660,40 @@ static void test_kernel()
     k.setPasswordPrompt(true);
     run(shell, ask);
     run(shell, "printf 'again: ' > /dev/tty; stty -echo; read x; echo \"$x\"");
-    CHECK(wait(base + 3));
+    run(shell, "printf 'Go on? [Y/n] '; read x; echo \"got $x\"");      // a question that is not a secret: the echo stays on
+    CHECK(wait(base + 4));
     k.setPasswordPrompt(false);
-    CHECK(text(base).contains("got \n") && asked.size() == 2);
+    CHECK(text(base).contains("got \n") && asked.size() == 3);
     CHECK_EQ(asked.value(0), QString("pass word:"));
     CHECK(text(base + 1).endsWith("got s3 cret\npiped\n"));
     CHECK_EQ(asked.value(1), QString("again:"));
     CHECK_EQ(text(base + 2), QString("s3 cret\n"));     // what it wrote to the terminal was the question, not output
+    CHECK_EQ(asked.value(2), QString("Go on? [Y/n]"));
+    CHECK(text(base + 3).endsWith("got s3 cret\n"));
+    results.remove(base, results.size() - base);
+
+    // Stop takes down what the cell started, not only its shell
+    run(shell, "sleep 120 & echo $! > sleeper; wait");
+    QTimer::singleShot(1500, &k, [&] { k.interrupt(); });
+    CHECK(wait(base + 1));
+    CHECK(!results.value(base).ok && text(base).contains("Stopped."));
+    run(shell, "sleep 0.5; kill -0 $(cat sleeper) 2>/dev/null && echo alive || echo gone");
+    CHECK(wait(base + 2));
+    CHECK_EQ(text(base + 1), QString("gone\n"));
     results.remove(base, results.size() - base);
 #endif
+
+    // a cell that prints \x1e (the start of the kernel's own records) gets it as text, and finishes;
+    // `!` at the start of a line that continues a statement is Python, not a shell command
+    run("python", "print('a\\x1eb\\x1e', end='')\nprint('c')");
+    run("python", "a = 1\nif (a\n    != 2):\n    print('ne')");
+    run("python", "s = '''\n!not a command\n'''\n!echo shell\nprint(s.strip())");
+    CHECK(wait(base + 3));
+    CHECK(results.value(base).ok);
+    CHECK_EQ(text(base), QString("a\x1e" "b\x1e" "c\n"));
+    CHECK_EQ(text(base + 1), QString("ne\n"));
+    CHECK_EQ(text(base + 2), QString("shell\n!not a command\n"));
+    results.remove(base, results.size() - base);
 
     // unicode, and a kernel that dies mid-cell
     run("python", QString::fromUtf8("print('h\xC3\xA9llo \xE2\x9C\x93')"));
@@ -745,6 +775,153 @@ static void test_editor_typing()
     CHECK_EQ(kindOf(h.ed.document()->firstBlock()), Para);
     CHECK_EQ(h.md(), QString("Head\n\ntext\n"));
     CHECK(h.tidy());
+}
+
+// What a cell printed is the cell's: typing does not change it, and a cell's output goes to that cell only.
+static void test_editor_output()
+{
+    const QString cell = "```python\nprint('hi')\n```\n\n```output\nhi\nthere\n```\n";
+    Typist t;
+    t.ed.loadMarkdown(cell + "\nbelow\n");
+    t.ed.moveCursor(QTextCursor::End);
+    for (int i = 0; i < 12; ++i)                    // Backspace held down stops at the output
+        t.key(Qt::Key_Backspace);
+    CHECK_EQ(t.md(), cell);
+    CHECK_EQ(kindOf(t.ed.textCursor().block()), Para);
+
+    auto inOutput = [&](const QString &line, int at) {
+        for (QTextBlock b = t.ed.document()->firstBlock(); b.isValid(); b = b.next())
+            if (kindOf(b) == Output && b.text() == line) {
+                QTextCursor c(b);
+                c.setPosition(b.position() + at);
+                t.ed.setTextCursor(c);
+                return;
+            }
+    };
+    inOutput("there", 2);
+    t.type("xy");
+    t.key(Qt::Key_Backspace);
+    t.key(Qt::Key_Delete);
+    t.key(Qt::Key_Return);
+    t.key(Qt::Key_Tab);
+    inOutput("there", 0);
+    t.key(Qt::Key_Backspace);
+    inOutput("hi", 0);
+    QTextCursor all = t.ed.textCursor();
+    all.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+    all.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    t.ed.setTextCursor(all);                        // all of the output, selected
+    t.key(Qt::Key_Delete);
+    t.type("z");
+    CHECK_EQ(t.md(), cell);
+
+    QApplication::clipboard()->setText("pasted");   // pasted in the output: on a line of its own below the cell
+    inOutput("hi", 1);
+    t.key(Qt::Key_V, Qt::ControlModifier);
+    CHECK_EQ(t.md(), cell + "\npasted\n");
+    inOutput("there", 5);                           // Enter at the very end of the output: a line below, as always
+    t.key(Qt::Key_Return);
+    CHECK_EQ(kindOf(t.ed.textCursor().block()), Para);
+    CHECK(t.tidy());
+
+    // a selection that reaches past the output is the user's to delete, output and all
+    t.ed.loadMarkdown("Intro\n\n" + cell + "\nafter\n");
+    QTextCursor across(t.ed.document());
+    across.setPosition(t.ed.document()->firstBlock().position() + 2);
+    across.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+    t.ed.setTextCursor(across);
+    t.key(Qt::Key_Delete);
+    CHECK_EQ(t.md(), QString("In\n"));
+
+    // a running cell cut out of the document: what it prints does not land on the cell above
+    Typist r;
+    r.ed.loadMarkdown("```python\nprint('A')\n```\n\n```output\nold A\n```\n\n```python\nimport time\ntime.sleep(2)\nprint('B')\n```\n");
+    QTextBlock b = r.ed.document()->lastBlock();
+    while (b.isValid() && b.text() != "import time")
+        b = b.previous();
+    r.ed.setTextCursor(QTextCursor(b));
+    r.key(Qt::Key_Return, Qt::ControlModifier);
+    CHECK_EQ(r.ed.cellState(b), QString("running"));
+    QTextBlock oldA = r.ed.document()->firstBlock();
+    while (oldA.isValid() && oldA.text() != "old A")
+        oldA = oldA.next();
+    QTextCursor cut(r.ed.document());
+    cut.setPosition(oldA.position() + oldA.length() - 1);
+    cut.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+    r.ed.setTextCursor(cut);
+    r.key(Qt::Key_Delete);
+    CHECK(r.ed.cellState(r.ed.document()->firstBlock()).isEmpty());     // the cell above is not shown running
+    CHECK(r.settle());
+    CHECK_EQ(r.md(), QString("```python\nprint('A')\n```\n\n```output\nold A\n```\n"));
+
+    // a cell queued just after Stop still runs
+    Typist s;
+    s.ed.loadMarkdown("```python\nimport time\ntime.sleep(30)\n```\n\n```python\nprint('second')\n```\n");
+    s.ed.setTextCursor(QTextCursor(s.ed.document()->firstBlock()));
+    s.key(Qt::Key_Return, Qt::ControlModifier);
+    QTest::qWait(2000);
+    s.ed.interrupt();
+    QTextBlock second = s.ed.document()->lastBlock();
+    while (second.isValid() && second.text() != "print('second')")
+        second = second.previous();
+    s.ed.setTextCursor(QTextCursor(second));
+    s.key(Qt::Key_Return, Qt::ControlModifier);
+    CHECK(s.settle());
+    CHECK(s.md().endsWith("```python\nprint('second')\n```\n\n```output\nsecond\n```\n"));
+
+    // a document loaded while a cell runs: nothing of that cell lands on the new one
+    Typist l;
+    l.ed.loadMarkdown("```python\nimport time\ntime.sleep(2)\nprint('from the old one')\n```\n");
+    l.ed.setTextCursor(QTextCursor(l.ed.document()->firstBlock()));
+    l.key(Qt::Key_Return, Qt::ControlModifier);
+    QTest::qWait(500);
+    l.ed.loadMarkdown("```python\nprint('new')\n```\n");
+    CHECK(l.settle());
+    CHECK_EQ(l.md(), QString("```python\nprint('new')\n```\n"));
+}
+
+// Insert > Meme: the words drawn on the picture, or above it.
+static void test_meme()
+{
+    QImage picture(600, 400, QImage::Format_RGB32);
+    picture.fill(QColor(40, 90, 160));
+    MemeSpec spec;
+    spec.top = "one does not simply";
+    spec.bottom = "write a meme generator";
+    CHECK(!memeFamily(MemeSpec::Classic).isEmpty() && !memeFamily(MemeSpec::Caption).isEmpty());
+    const QImage classic = renderMeme(picture, spec);
+    CHECK_EQ(classic.size(), QSize(600, 400));
+    auto count = [](const QImage &image, const QRect &area, QRgb colour) {
+        int n = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x)
+                n += (image.pixel(x, y) & 0xffffff) == (colour & 0xffffff);
+        return n;
+    };
+    // white letters with black edges at the top and at the bottom, the picture between them untouched
+    CHECK(count(classic, QRect(0, 0, 600, 100), qRgb(255, 255, 255)) > 500);
+    CHECK(count(classic, QRect(0, 0, 600, 100), qRgb(0, 0, 0)) > 200);
+    CHECK(count(classic, QRect(0, 300, 600, 100), qRgb(255, 255, 255)) > 500);
+    CHECK_EQ(count(classic, QRect(0, 180, 600, 40), qRgb(255, 255, 255)), 0);
+
+    // a long line is made smaller, and broken, to fit
+    spec.top = QString("so many words that they cannot possibly fit on one line of this picture at all ").repeated(2);
+    spec.bottom.clear();
+    const QImage crowded = renderMeme(picture, spec);
+    CHECK_EQ(count(crowded, QRect(0, 300, 600, 100), qRgb(255, 255, 255)), 0);
+    CHECK(count(crowded, QRect(0, 0, 600, 130), qRgb(255, 255, 255)) > 500);
+
+    // a caption: white above the picture, black words on it
+    spec.style = MemeSpec::Caption;
+    spec.top = "me explaining memes to my computer";
+    const QImage caption = renderMeme(picture, spec);
+    CHECK(caption.width() == 600 && caption.height() > 400);
+    const int bar = caption.height() - 400;
+    CHECK(count(caption, QRect(0, 0, 600, bar), qRgb(0, 0, 0)) > 100);
+    CHECK_EQ(caption.pixel(300, bar + 200) & 0xffffff, picture.pixel(300, 200) & 0xffffff);
+
+    // small pictures are made bigger first, so the letters are not blurry
+    CHECK_EQ(renderMeme(picture.scaled(200, 100), MemeSpec()).width(), 500);
 }
 
 // Code cells: indentation, running, output placement, staying separate from prose.
@@ -1758,10 +1935,14 @@ static void test_window()
         write("Jotter.AppImage", "old");
         QFile::setPermissions(image, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         write("new", "the new one");
-        auto release = [&](const QString &version) {
+        // The release lists the checksums of its files; `sum` is what it says the AppImage's is.
+        auto release = [&](const QString &version, const QByteArray &sum = QByteArray()) {
+            const QByteArray listed = sum.isEmpty() ? QCryptographicHash::hash("the new one", QCryptographicHash::Sha256).toHex() : sum;
+            write("SHA256SUMS", listed + "  Jotter-x86_64.AppImage\n" + QByteArray(64, '0') + "  Jotter-Setup-x86_64.exe\n");
             write("latest.json", QString("{\"tag_name\": \"v%1\", \"html_url\": \"\", \"assets\": [{\"name\": \"Jotter-x86_64.AppImage\", "
-                                         "\"browser_download_url\": \"%2\"}]}")
-                                     .arg(version, QUrl::fromLocalFile(dir.path() + "/new").toString()).toUtf8());
+                                         "\"browser_download_url\": \"%2\"}, {\"name\": \"SHA256SUMS\", \"browser_download_url\": \"%3\"}]}")
+                                     .arg(version, QUrl::fromLocalFile(dir.path() + "/new").toString(),
+                                          QUrl::fromLocalFile(dir.path() + "/SHA256SUMS").toString()).toUtf8());
         };
         qputenv("JOTTER_UPDATE_URL", QUrl::fromLocalFile(dir.path() + "/latest.json").toString().toUtf8());
         qputenv("APPIMAGE", image.toUtf8());
@@ -1783,6 +1964,12 @@ static void test_window()
             update->trigger();
             CHECK_EQ(boxes, 1);
             CHECK_EQ(contents(), QString("old"));
+            boxes = 0;
+            release("99.0", QByteArray(64, 'a'));   // a newer one whose download is not what the release lists: asked, fetched, refused
+            update->trigger();
+            CHECK_EQ(boxes, 2);
+            CHECK_EQ(contents(), QString("old"));
+            CHECK(!QFile::exists(image + ".new"));
             boxes = 0;
             release("99.0");                        // a newer one: asked, fetched, swapped, told
             update->trigger();
@@ -2511,6 +2698,26 @@ static void test_file_cells()
     CHECK(o.cells == 1 && o.lang == "python");
     o = edit("notes", QString(), QString());       // no suffix and no "#!": a document, as ever
     CHECK(o.cells == 0);
+
+    // a file that is not UTF-8 is saved in what it was in; as many line ends at its end as it had
+#ifdef Q_OS_WIN
+    const bool westernLocale = QTextCodec::codecForLocale()->name() == "windows-1252" || QTextCodec::codecForLocale()->name() == "System";
+#else
+    const bool westernLocale = true;    // (Windows-1252 elsewhere)
+#endif
+    if (westernLocale) {
+        CHECK(write("latin.bat", "echo caf\xe9\r\n\r\n\r\n"));
+        o = edit("latin.bat", QString::fromUtf8("echo caf\xc3\xa9"), "!");
+        CHECK_EQ(o.code, QString::fromUtf8("echo caf\xc3\xa9"));
+        CHECK_EQ(read("latin.bat"), QByteArray("echo caf\xe9!\r\n\r\n\r\n"));
+    }
+    CHECK(write("bare.sh", "echo hi"));         // none at all: none put there
+    edit("bare.sh", "echo hi", "!");
+    CHECK_EQ(read("bare.sh"), QByteArray("echo hi!"));
+    CHECK(write("marked.ps1", "\xEF\xBB\xBFWrite-Output 'x'\n"));      // the mark UTF-8 may start with stays
+    o = edit("marked.ps1", "Write-Output 'x'", "!");
+    CHECK_EQ(o.code, QString("Write-Output 'x'"));
+    CHECK_EQ(read("marked.ps1"), QByteArray("\xEF\xBB\xBFWrite-Output 'x'!\n"));
 }
 
 // Every save is kept, beside the document; Undo and Redo go through the saves when nothing typed is left.
@@ -2525,6 +2732,26 @@ static void test_history()
         QFile f(path);
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>");
     };
+
+    // notes.md and notes.txt beside it each have saves of their own; an earlier Jotter's saves of notes.txt are still found
+    {
+        QTemporaryDir here;
+        const QString md = here.path() + "/notes.md", txt = here.path() + "/notes.txt";
+        CHECK_EQ(QFileInfo(History(md).dir()).fileName(), QString(".notes.history"));
+        CHECK_EQ(QFileInfo(History(txt).dir()).fileName(), QString(".notes.txt.history"));
+        History(md).commit("the markdown\n", {});
+        History(txt).commit("the text\n", {});
+        CHECK_EQ(History(md).text(History(md).head()), QByteArray("the markdown\n"));
+        CHECK_EQ(History(txt).text(History(txt).head()), QByteArray("the text\n"));
+
+        QTemporaryDir old;
+        const QString oldTxt = old.path() + "/notes.txt";
+        History(oldTxt).commit("kept by an earlier Jotter\n", {});
+        CHECK(QDir(old.path()).rename(".notes.txt.history", ".notes.history"));
+        CHECK_EQ(QFileInfo(History(oldTxt).dir()).fileName(), QString(".notes.history"));
+        CHECK_EQ(History(oldTxt).text(History(oldTxt).head()), QByteArray("kept by an earlier Jotter\n"));
+        CHECK_EQ(QFileInfo(History(old.path() + "/notes.text").dir()).fileName(), QString(".notes.text.history"));     // not its saves
+    }
 
     // the store itself: one save after another, each with the document and its pictures
     {
@@ -2750,6 +2977,8 @@ int main(int argc, char **argv)
         {"kernel", test_kernel},
         {"editor_typing", test_editor_typing},
         {"editor_cells", test_editor_cells},
+        {"editor_output", test_editor_output},
+        {"meme", test_meme},
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},

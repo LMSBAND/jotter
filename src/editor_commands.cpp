@@ -597,7 +597,7 @@ void Editor::insertImageFile(const QString &path)
     ensureCursorVisible();
 }
 
-void Editor::insertImage(const QImage &image)
+void Editor::insertImage(const QImage &image, const QString &alt)
 {
     if (image.isNull() || verbatim(currentKind()))
         return;
@@ -605,7 +605,7 @@ void Editor::insertImage(const QImage &image)
     QBuffer buffer(&data);
     buffer.open(QIODevice::WriteOnly);
     image.save(&buffer, "PNG");
-    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(m_store.addBytes(data)));
+    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(m_store.addBytes(data), 0, alt));
     ensureCursorVisible();
 }
 
@@ -765,8 +765,7 @@ void Editor::runCell(bool advance)
         emit status(tr("Put the cursor in a code cell to run it."));
         return;
     }
-    enqueue(head);
-    if (advance) {      // as in a notebook: move on to whatever follows the cell
+    if (enqueue(head) && advance) {     // as in a notebook: move on to whatever follows the cell
         const QTextBlock after = cellEnd(head).next();
         QTextCursor c(document());
         if (after.isValid())
@@ -788,7 +787,7 @@ void Editor::runAll()
     }
 }
 
-void Editor::enqueue(const QTextBlock &head)
+bool Editor::enqueue(const QTextBlock &head)
 {
     QString info, code;
     cellSource(head, &info, &code);
@@ -796,27 +795,27 @@ void Editor::enqueue(const QTextBlock &head)
         const QString name = langName(info);
         emit status(name.isEmpty() ? tr("Give the cell a language to run it (click its tag).")
                                    : tr("Jotter does not know how to run \"%1\" on this machine.").arg(name));
-        return;
+        return false;
     }
     if (!cellState(head).isEmpty())
-        return;
-    QTextCursor c(document());
-    c.setPosition(head.position());
-    m_queue.append(c);
+        return true;
+    m_queue.append(runRef(head));
     runNext();
+    return true;
 }
 
 void Editor::runNext()
 {
     while (!m_isRunning && !m_queue.isEmpty()) {
-        const QTextCursor c = m_queue.takeFirst();
-        const QTextBlock head = cellHead(c.block());
+        const RunRef ref = m_queue.takeFirst();
+        const QTextBlock head = headOf(ref);
         if (!head.isValid())
             continue;           // deleted while it waited
         QString info, code;
         cellSource(head, &info, &code);
-        m_running = c;
+        m_running = ref;
         m_isRunning = true;
+        m_stopped = false;
         const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
         m_kernel->run(info, code, cwd, m_store.writeDir(),
                       [this](const QVector<Kernel::Item> &items, bool ok) { finishRun(items, ok); });
@@ -827,13 +826,16 @@ void Editor::runNext()
 
 void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
 {
-    const QTextBlock head = cellHead(m_running.block());
+    const QTextBlock head = headOf(m_running);
     m_isRunning = false;
-    m_running = QTextCursor();
+    m_running = RunRef();
     if (head.isValid())
         setOutputs(head, items);
-    if (!ok)
-        m_queue.clear();        // like a notebook, an error stops the cells queued behind it
+    // Like a notebook, an error stops the cells queued behind it. Not after
+    // Stop: that emptied the queue already, and what was queued since is new.
+    if (!ok && !m_stopped)
+        m_queue.clear();
+    m_stopped = false;
     runNext();
 }
 
@@ -892,6 +894,8 @@ void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &ite
 void Editor::interrupt()
 {
     m_queue.clear();
+    if (m_isRunning)
+        m_stopped = true;
     m_kernel->interrupt();
     viewport()->update();
     emit cellsChanged();
@@ -979,8 +983,8 @@ void Editor::deleteCell(const QTextBlock &head)
 {
     if (!head.isValid() || cellHead(head) != head)
         return;
-    auto same = [&](const QTextCursor &c) {
-        const QTextBlock other = cellHead(c.block());
+    auto same = [&](const RunRef &ref) {
+        const QTextBlock other = headOf(ref);
         return other.isValid() && other.blockNumber() == head.blockNumber();
     };
     // It may be running or waiting to: nothing of that may land on the cell that takes its place.
@@ -988,8 +992,9 @@ void Editor::deleteCell(const QTextBlock &head)
         if (same(m_queue[i]))
             m_queue.remove(i);
     if (m_isRunning && same(m_running)) {
-        m_running = QTextCursor();      // what it prints from here on has nowhere to go
+        m_running = RunRef();           // what it prints from here on has nowhere to go
         m_queue.clear();
+        m_stopped = true;
         m_kernel->interrupt();
     }
 

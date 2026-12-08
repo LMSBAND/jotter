@@ -4,6 +4,7 @@
 #include "exporter.h"
 #include "history.h"
 #include "markdown.h"
+#include "meme.h"
 #include "render.h"
 #include "storyboard.h"
 #include "vault.h"
@@ -42,6 +43,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QTextCodec>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -85,6 +87,15 @@ const char *kPlot = "import numpy as np\n"
 
 // The parts of a script, in the order the Script menu and the style box list them.
 const Kind kParts[] = {Scene, Para, Character, Paren, Dialogue, Transition};
+
+// Whether a cell's questions (sudo's password, yes or no) are brought up in a
+// window, until the user says otherwise. On by default on Windows, where a
+// cell has no other way at all to be asked anything.
+#ifdef Q_OS_WIN
+const bool kPromptByDefault = true;
+#else
+const bool kPromptByDefault = false;
+#endif
 
 QString recoveryDir()
 {
@@ -420,6 +431,7 @@ void MainWindow::buildUi()
     QAction *cell = add(insert, tr("&Code Cell"), "code-context", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_C), [ed] { ed->insertCell(); });
     QAction *plot = add(insert, tr("&Plot"), "office-chart-line", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_P), [this] { insertPlot(); });
     QAction *picture = add(insert, tr("P&icture…"), "insert-image", QKeySequence(), [this] { insertPicture(); });
+    add(insert, tr("&Meme…"), "insert-image", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_M), [this] { insertMeme(); });
     QAction *table = add(insert, tr("&Table…"), "insert-table", QKeySequence(), [this] { insertTable(); });
     QAction *formula = add(insert, tr("&Formula…"), "insert-math-expression", QKeySequence(Qt::CTRL + Qt::Key_M), [ed] { ed->editMath(); });
     QAction *link = add(insert, tr("&Link…"), "insert-link", QKeySequence(Qt::CTRL + Qt::Key_K), [ed] { ed->editLink(); });
@@ -685,10 +697,11 @@ void MainWindow::buildUi()
             statusBar()->showMessage(tr("Cells run without the environment variables: Cell > Environment Variables takes the password."), 10000);
     });
     // Cell > Environment Variables has the tick box for this.
-    connect(m_editor->kernel(), &Kernel::passwordWanted, this, [this](const QString &prompt) {
+    connect(m_editor->kernel(), &Kernel::passwordWanted, this, [this](const QString &prompt, bool secret) {
         bool ok = false;
-        const QString password = QInputDialog::getText(this, tr("Jotter"), prompt.isEmpty() ? tr("The running cell asks for a password:") : prompt,
-                                                       QLineEdit::Password, QString(), &ok);
+        const QString asked = prompt.isEmpty() ? tr("The running cell asks for a password:") : prompt;
+        const QString password = QInputDialog::getText(this, tr("Jotter: the running cell asks"), asked,
+                                                       secret ? QLineEdit::Password : QLineEdit::Normal, QString(), &ok);
         if (ok)
             m_editor->kernel()->answerPassword(password);
         else
@@ -752,7 +765,7 @@ void MainWindow::applySettings()
         m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(m_settings.value("env").toString()));
     if (m_settings.contains("envSealed") || m_settings.contains("env"))
         QFile::setPermissions(m_settings.fileName(), QFile::ReadOwner | QFile::WriteOwner);     // nobody else's to read
-    m_editor->kernel()->setPasswordPrompt(m_settings.value("passwordPrompt").toBool());
+    m_editor->kernel()->setPasswordPrompt(m_settings.value("passwordPrompt", kPromptByDefault).toBool());
     m_dark->setChecked(th.dark);
     m_spell->setChecked(m_editor->renderer()->spellCheck());
 }
@@ -910,6 +923,42 @@ static QString programLanguage(const QString &path, const QString &text)
     return shebang.match(text).captured(1).toLower();
 }
 
+// A file's text, and what it was written in. UTF-8 (with or without the mark
+// in front) is by far the most usual; a mark in front says UTF-16 (as Windows
+// PowerShell writes); a file that is none of those is read in the code page
+// this computer uses for text on Windows, or Windows-1252 elsewhere, which
+// is what most such files are in. Read as UTF-8, its accented letters would
+// be lost, and lost again in the file at the next save.
+static QString decodeText(const QByteArray &bytes, QByteArray *codec, QByteArray *bom)
+{
+    codec->clear();
+    bom->clear();
+    if (QTextCodec *marked = QTextCodec::codecForUtfText(bytes, nullptr)) {
+        const QByteArray name = marked->name();
+        if (name.startsWith("UTF-16")) {
+            *codec = name;
+            *bom = bytes.left(2);
+            return marked->toUnicode(bytes.mid(2));
+        }
+    }
+    QByteArray body = bytes;
+    if (body.startsWith("\xEF\xBB\xBF")) {
+        *bom = body.left(3);
+        body.remove(0, 3);
+    }
+    QTextCodec::ConverterState state;
+    const QString text = QTextCodec::codecForName("UTF-8")->toUnicode(body.constData(), body.size(), &state);
+    if (state.invalidChars == 0 && state.remainingChars == 0)
+        return text;
+#ifdef Q_OS_WIN
+    QTextCodec *fallback = QTextCodec::codecForLocale();
+#else
+    QTextCodec *fallback = QTextCodec::codecForName("Windows-1252");
+#endif
+    *codec = fallback->name();
+    return fallback->toUnicode(body);
+}
+
 void MainWindow::open(const QString &path)
 {
     if (!mine(path) && elsewhere(path))
@@ -917,20 +966,31 @@ void MainWindow::open(const QString &path)
     QString text = blank();
     QFile file(path);
     QString code;
+    m_codec.clear();
+    m_bom.clear();
+    m_trailing = 1;
     if (file.exists()) {
         if (!file.open(QIODevice::ReadOnly)) {
             QMessageBox::warning(this, tr("Jotter"), tr("Could not open %1:\n%2").arg(path, file.errorString()));
             return;
         }
-        text = code = QString::fromUtf8(file.readAll());
+        text = code = decodeText(file.readAll(), &m_codec, &m_bom);
     }
     m_program = programLanguage(path, code);
     if (!m_program.isEmpty()) {
         m_crlf = code.contains("\r\n");
         code.replace("\r\n", "\n");
-        while (code.endsWith('\n'))
+        m_trailing = 0;
+        while (code.endsWith('\n')) {       // put back as many as there were when it is saved
             code.chop(1);
+            ++m_trailing;
+        }
+        if (!file.exists())
+            m_trailing = 1;
         text.clear();
+    } else {
+        m_codec.clear();        // a document is saved in UTF-8, whatever it was read in
+        m_bom.clear();
     }
     if (!claim(path))
         return;         // taken in the moment since it was asked about
@@ -950,12 +1010,17 @@ void MainWindow::open(const QString &path)
     updateWords();
 
     // Did Jotter go down with unsaved changes to this document?
+    // Asked even when the file has changed since (a sync, an assistant, another
+    // program wrote it): the changes are still the user's, and theirs to drop.
     const QString recovery = recoveryFile();
     if (QFile::exists(recovery)) {
-        if (QFileInfo(recovery).lastModified() > QFileInfo(m_path).lastModified()
-            && QMessageBox::question(this, tr("Jotter"),
-                                     tr("Jotter closed without saving changes to this document. Restore them?"),
-                                     QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
+        const bool changedSince = file.exists() && QFileInfo(m_path).lastModified() > QFileInfo(recovery).lastModified();
+        const QString question = changedSince
+            ? tr("Jotter closed without saving changes to this document, and the file has been changed since by something else.\n\n"
+                 "Restore the unsaved changes? The file as it is now is kept among the document's saves, so Undo can go back to it. "
+                 "No throws the unsaved changes away.")
+            : tr("Jotter closed without saving changes to this document. Restore them?\n\nNo throws them away.");
+        if (QMessageBox::question(this, tr("Jotter"), question, QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
             restoreFrom(recovery, m_path);
         QFile::remove(recovery);
     }
@@ -1014,11 +1079,24 @@ bool MainWindow::saveProgram()
     }
     QString info, code;
     cellSource(heads.first(), &info, &code);
-    code += '\n';
+    code += QString(m_trailing, '\n');
     if (m_crlf)
         code.replace("\n", "\r\n");
+    // In what it was written in, if what is in it now can be (see decodeText).
+    QTextCodec *codec = m_codec.isEmpty() ? nullptr : QTextCodec::codecForName(m_codec);
+    if (codec && !codec->canEncode(code)) {
+        if (QMessageBox::question(this, tr("Jotter"),
+                                  tr("%1 is in %2, which cannot hold some of the characters now in it. Save it in UTF-8 instead?")
+                                      .arg(name, QString::fromLatin1(m_codec)))
+            != QMessageBox::Yes)
+            return false;
+        codec = nullptr;
+        m_codec.clear();
+        m_bom.clear();
+    }
+    const QByteArray bytes = m_bom + (codec ? codec->fromUnicode(code) : code.toUtf8());
     QSaveFile file(m_path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(code.toUtf8()) < 0 || !file.commit()) {
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) < 0 || !file.commit()) {
         QMessageBox::warning(this, tr("Jotter"), tr("Could not save %1:\n%2").arg(m_path, file.errorString()));
         return false;
     }
@@ -1420,6 +1498,21 @@ void MainWindow::insertPicture()
     m_editor->insertImageFile(path);
 }
 
+// Insert > Meme: a picture with words on it (see meme.h), as a picture of the document's.
+void MainWindow::insertMeme()
+{
+    MemeDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QImage meme = dialog.meme();
+    if (meme.isNull())
+        return;
+    const Kind kind = m_editor->currentKind();
+    if (kind == Code || kind == Output || kind == Raw)
+        m_editor->paragraphBelow();     // a picture goes in the text, not in a cell
+    m_editor->insertImage(meme, dialog.words());
+}
+
 void MainWindow::insertTable()
 {
     QDialog dialog(this);
@@ -1601,7 +1694,10 @@ void MainWindow::checkForUpdates()
     const bool replaceable = !image.isEmpty() && QFileInfo(QFileInfo(image).absolutePath()).isWritable();
 #endif
     const QString url = info.value("files").toObject().value(name).toString();
-    if (!replaceable || url.isEmpty()) {
+    // Only what the release's list of checksums vouches for is put in place:
+    // a download cut short, or a file swapped for another, is not.
+    const QString sumsUrl = info.value("files").toObject().value("SHA256SUMS").toString();
+    if (!replaceable || url.isEmpty() || sumsUrl.isEmpty()) {
         if (QMessageBox::question(this, tr("Jotter"), tr("Jotter %1 is out (this is %2). Open the page it can be downloaded from?").arg(version, mine))
             == QMessageBox::Yes)
             QDesktopServices::openUrl(QUrl(info.value("page").toString()));
@@ -1610,12 +1706,41 @@ void MainWindow::checkForUpdates()
     if (QMessageBox::question(this, tr("Jotter"), tr("Jotter %1 is out (this is %2). Install it now?").arg(version, mine)) != QMessageBox::Yes)
         return;
     out.clear();
-    if (!runUpdater(this, python, {"fetch", url, target}, tr("Downloading Jotter %1…").arg(version), true, &out, &why)) {
+    const QString sumsFile = target + ".sha256sums";
+    if (!runUpdater(this, python, {"fetch", sumsUrl, sumsFile}, tr("Downloading Jotter %1…").arg(version), false, &out, &why)
+        || !runUpdater(this, python, {"fetch", url, target}, tr("Downloading Jotter %1…").arg(version), true, &out, &why)) {
         QFile::remove(target);
+        QFile::remove(sumsFile);
         if (!why.isEmpty())
             QMessageBox::warning(this, tr("Jotter"), tr("Could not download Jotter %1:\n%2").arg(version, why));
         return;
     }
+    QByteArray expected;
+    QFile sums(sumsFile);
+    if (sums.open(QIODevice::ReadOnly)) {
+        for (const QByteArray &line : sums.readAll().split('\n')) {     // "<hex>  <name>", as sha256sum writes it
+            const QList<QByteArray> parts = line.simplified().split(' ');
+            if (parts.size() != 2)
+                continue;
+            QByteArray file = parts[1];
+            if (file.startsWith('*'))
+                file.remove(0, 1);      // (binary mode)
+            if (file == name.toUtf8())
+                expected = parts[0].toLower();
+        }
+        sums.close();
+    }
+    QFile::remove(sumsFile);
+    QFile downloaded(target);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (expected.isEmpty() || !downloaded.open(QIODevice::ReadOnly) || !hash.addData(&downloaded) || hash.result().toHex() != expected) {
+        downloaded.close();
+        QFile::remove(target);
+        QMessageBox::warning(this, tr("Jotter"), tr("The download of Jotter %1 is not the file the release lists, so it was not installed. "
+                                                    "Try again later, or get it from the release's page.").arg(version));
+        return;
+    }
+    downloaded.close();
 #ifdef Q_OS_WIN
     // The installer replaces the program's files, so this Jotter has to be gone first.
     if (!close())
@@ -1714,10 +1839,10 @@ void MainWindow::editEnvironment()
     edit->setPlainText(text);
     layout->addWidget(edit);
     auto *prompt = new QCheckBox(tr("Bring up a password prompt when a cell asks for one (sudo, ssh, …)"), &dialog);
-    prompt->setChecked(m_settings.value("passwordPrompt").toBool());
-#ifdef Q_OS_WIN
-    prompt->hide();
-#endif
+    prompt->setChecked(m_settings.value("passwordPrompt", kPromptByDefault).toBool());
+    prompt->setToolTip(tr("ssh and git ask Jotter for passwords either way. This is for the rest: sudo, a password or yes/no "
+                          "question a command stops at (on Windows, also sudo -S on another machine over ssh).\n"
+                          "With it on, a command that waits for input waits until it gets it, or until Stop."));
     layout->addWidget(prompt);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QString password = m_envPassword;       // as the dialog leaves it
@@ -1824,15 +1949,44 @@ void MainWindow::offerRecovery()
     }
     if (leftovers.isEmpty())
         return;
+    // Every one of them is offered: each window that went down had its own.
+    // The newest comes back in this window, the others in windows of their own.
     const QFileInfo newest = leftovers.first();
-    const auto answer = QMessageBox::question(this, tr("Jotter"),
-                                              tr("An unsaved document from %1 was left behind when Jotter closed unexpectedly. Restore it?")
-                                                  .arg(QLocale().toString(newest.lastModified(), QLocale::ShortFormat)),
-                                              QMessageBox::Yes | QMessageBox::No);
-    if (answer == QMessageBox::Yes)
-        restoreFrom(newest.absoluteFilePath(), QString());
-    for (const QFileInfo &fi : leftovers)
-        QFile::remove(fi.absoluteFilePath());
+    QMessageBox box(QMessageBox::Question, tr("Jotter"),
+                    leftovers.size() == 1
+                        ? tr("An unsaved document from %1 was left behind when Jotter closed unexpectedly. Restore it?")
+                              .arg(QLocale().toString(newest.lastModified(), QLocale::ShortFormat))
+                        : tr("%1 unsaved documents were left behind when Jotter closed unexpectedly, the newest from %2. Restore them?")
+                              .arg(leftovers.size()).arg(QLocale().toString(newest.lastModified(), QLocale::ShortFormat)),
+                    QMessageBox::NoButton, this);
+    QPushButton *restore = box.addButton(tr("Restore"), QMessageBox::AcceptRole);
+    QPushButton *discard = box.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+    box.addButton(tr("Not Now"), QMessageBox::RejectRole);      // asked again at the next start
+    box.setDefaultButton(restore);
+    box.exec();
+    if (box.clickedButton() == discard) {
+        for (const QFileInfo &fi : leftovers)
+            QFile::remove(fi.absoluteFilePath());
+        return;
+    }
+    if (box.clickedButton() != restore)
+        return;
+    if (restoreFrom(newest.absoluteFilePath(), QString())) {
+        writeRecovery();        // this window's own copy, before the one it came from goes
+        QFile::remove(newest.absoluteFilePath());
+    }
+    for (int i = 1; i < leftovers.size(); ++i)      // (each of those removes its leftover once it has it)
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--restore", leftovers[i].absoluteFilePath()});
+}
+
+// Started with --restore: a leftover from a window that went down, as an
+// untitled document of this window's own (see offerRecovery).
+void MainWindow::restoreLeftover(const QString &file)
+{
+    if (!QFileInfo(file).absolutePath().startsWith(recoveryDir()) || !restoreFrom(file, QString()))
+        return;
+    writeRecovery();
+    QFile::remove(file);
 }
 
 }  // namespace jot

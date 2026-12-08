@@ -89,8 +89,10 @@ if [ -z "$TRY" ]; then
         || { echo "The Mac build failed: https://github.com/$REPO/actions/runs/$RUN"; exit 1; }
     gh run download "$RUN" --repo $REPO --name Jotter-arm64 --dir dist
 fi
+# What Help > Check for Updates checks a download against before it installs it.
+(cd dist && sha256sum Jotter-Setup-x86_64.exe Jotter-x86_64.AppImage Jotter-x86_64.tar.gz $( [ -z "$TRY" ] && echo Jotter-arm64.dmg ) >SHA256SUMS)
 mkdir -p "$TOP/dist"
-cp dist/Jotter-* "$TOP/dist/"
+cp dist/Jotter-* dist/SHA256SUMS "$TOP/dist/"
 ls -lh dist
 if [ -n "$TRY" ]; then
     echo "== built and tested, nothing sent (the packages are in dist/)"
@@ -123,7 +125,7 @@ echo "== the release"
 git tag "v$VERSION" "$COMMIT"
 git push -q origin "v$VERSION"
 gh release create "v$VERSION" --repo $REPO --title "Jotter $VERSION" --notes-file "$TOP/build/release-notes.md" \
-    dist/Jotter-Setup-x86_64.exe dist/Jotter-x86_64.AppImage dist/Jotter-x86_64.tar.gz dist/Jotter-arm64.dmg
+    dist/Jotter-Setup-x86_64.exe dist/Jotter-x86_64.AppImage dist/Jotter-x86_64.tar.gz dist/Jotter-arm64.dmg dist/SHA256SUMS
 
 packaging/local.sh
 echo "== Jotter $VERSION is out"

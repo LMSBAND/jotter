@@ -11,7 +11,8 @@ uses the standard library only.
              {"op": "env", "set": {"NAME": "value"}, "unset": ["NAME"]}
              {"op": "interrupt"}        (Windows; elsewhere Jotter sends SIGINT)
   stdout   whatever the cell prints (stderr is merged in by the parent),
-           interleaved with control records of the form  \\x1e{json}\\n :
+           interleaved with control records of the form  \\x1e<token>{json}\\n
+           (the token is JOTTER_KERNEL_TOKEN, from Jotter):
              {"type": "image", "name": "out-<hash>.png"}   written into figdir
              {"type": "error", "text": "traceback…"}
              {"type": "done", "id": n, "ok": bool}
@@ -28,7 +29,9 @@ import sys
 import time
 import traceback
 
-MARK = "\x1e"
+# A control record starts with \x1e and then this session's token, which
+# Jotter makes up: a cell that prints \x1e does not start one by mistake.
+MARK = "\x1e" + os.environ.pop("JOTTER_KERNEL_TOKEN", "")
 DPI = 192           # 2x the 96 px/inch the page is laid out at, so plots stay crisp
 FIGDIR = "."
 _out = sys.stdout
@@ -166,17 +169,40 @@ def shell(command):
 
 # ---- running cells ---------------------------------------------------------
 
+def _statement_starts(code):
+    """Does a new statement start after `code`? Not when it leaves a bracket,
+    a string or a backslash continuation open (then `!= b)` is the rest of a
+    comparison, and `!` the text of a string)."""
+    import tokenize
+    try:
+        for _ in tokenize.generate_tokens(io.StringIO(code).readline):
+            pass
+    except (tokenize.TokenError, SyntaxError):
+        return False
+    except Exception:
+        pass
+    return True
+
+
 def preprocess(code):
     """Accept the two notebook-isms people paste most: `!shell command` lines
-    and `%matplotlib inline`."""
+    and `%matplotlib inline`. Only where a statement starts, and only when the
+    cell is not Python as it is."""
+    try:
+        ast.parse(code)
+        return code
+    except SyntaxError:
+        pass
     lines = []
     for line in code.split("\n"):
         body = line.lstrip()
         indent = line[:len(line) - len(body)]
-        if body.startswith("!"):
-            line = "%s__import__('__main__').shell(%r)" % (indent, body[1:])
-        elif body.startswith("%matplotlib"):
-            line = indent + "pass"
+        if body.startswith("!") or body.startswith("%matplotlib"):
+            if _statement_starts("\n".join(lines) + "\n" if lines else ""):
+                if body.startswith("!"):
+                    line = "%s__import__('__main__').shell(%r)" % (indent, body[1:])
+                else:
+                    line = indent + "pass"
         lines.append(line)
     return "\n".join(lines)
 

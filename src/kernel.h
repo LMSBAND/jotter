@@ -52,11 +52,20 @@ public:
 
     // A cell has nobody at its keyboard, so a tool that stops for a password
     // (sudo, ssh, steamcmd) gets none and fails. With this on, a one-shot cell
-    // reads from a terminal Jotter holds the other end of; when the tool turns
-    // the echo off to take a password, passwordWanted() says so and
-    // answerPassword() types it in. (Does nothing on Windows.)
+    // keeps a way to be answered. On Linux and the Mac it reads from a
+    // terminal Jotter holds the other end of, and a tool turning that
+    // terminal's echo off is taken for a password being asked for; on Windows
+    // its input stays open. Either way a last line that asks (for a password,
+    // a passphrase, yes or no) and is then left waiting is taken for a
+    // question too. passwordWanted() says so; answerPassword() types the answer in.
     void setPasswordPrompt(bool on) { m_passwordPrompt = on; }
     void answerPassword(const QString &password);
+
+    // The program that answers ssh, git and sudo -A when they want a password
+    // (SSH_ASKPASS, GIT_ASKPASS, SUDO_ASKPASS): Jotter itself, started again by
+    // the tool, which then shows a small window that asks (see askpass.h). ""
+    // (as in the tests) leaves those variables alone.
+    static QString askpassProgram;
 
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.
@@ -71,7 +80,9 @@ public:
 signals:
     void stateChanged(const QString &state);
     void aboutToRun();                              // a cell was handed over: the last moment to set what it runs with
-    void passwordWanted(const QString &prompt);     // the line the tool asked with; answerPassword() or interrupt()
+    // The line the tool asked with, and whether what it wants is a secret
+    // (a password) rather than, say, yes or no. answerPassword() or interrupt().
+    void passwordWanted(const QString &prompt, bool secret);
 
 private:
     struct Job {
@@ -90,6 +101,8 @@ private:
     void stopPython();
     void readPython();
     void watchTerminal();
+    void ask(const QString &prompt, bool secret);
+    QProcessEnvironment cellEnvironment(QProcessEnvironment env) const;
 
     QString m_state = QStringLiteral("off");
     QQueue<Job *> m_queue;
@@ -103,6 +116,14 @@ private:
     bool m_passwordPrompt = false;
     int m_tty = -1;                 // our end of its terminal, while it has one
     int m_hidden = 0;               // how many looks in a row found that terminal's echo off
+    bool m_inputOpen = false;       // (Windows) the cell's input is kept open, so that a question can be answered
+    int m_quiet = 0;                // how many looks in a row found nothing new printed...
+    qint64 m_printed = 0;           // ...going by how much has been printed in all,
+    qint64 m_looked = -1;           // ...and how much that was at the last look
+    bool m_asking = false;          // a question is with the user; the answer is awaited
+    qint64 m_askedAt = -1;          // m_printed when the last answer went in: the same question is not asked twice
+    bool m_stopping = false;        // Stop was asked for the one-shot process
+    QByteArray m_token;             // what follows \x1e in the kernel's control records, so that a cell printing \x1e is not taken for one
     QTimer m_watch;
     QByteArray m_buf;
     QTextDecoder *m_decoder = nullptr;

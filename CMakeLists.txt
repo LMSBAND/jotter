@@ -23,6 +23,8 @@ add_library(jottercore STATIC
   src/assets.cpp
   src/markdown.cpp
   src/kernel.cpp
+  src/askpass.cpp
+  src/meme.cpp
   src/vault.cpp
   src/mathtex.cpp
   src/objects.cpp

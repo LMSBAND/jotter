@@ -1,5 +1,7 @@
 // Jotter: a word processor with runnable code cells.
 //   jotter [file.md]
+#include "askpass.h"
+#include "kernel.h"
 #include "mainwindow.h"
 
 #include <QApplication>
@@ -48,6 +50,8 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+    if (jot::isAskpassCall(argc, argv))
+        return jot::askpassMain(argc, argv);    // a cell's ssh (or git, or sudo -A) wants a password
 #ifdef Q_OS_MAC
     // Started from the Finder, a program is given a bare PATH: add where Homebrew
     // and MacPorts put what cells run.
@@ -63,12 +67,19 @@ int main(int argc, char **argv)
     QGuiApplication::setApplicationDisplayName("Jotter");
     QGuiApplication::setDesktopFileName("jotter");
     QApplication::setWindowIcon(QIcon::fromTheme("jotter", QIcon(":/jotter.svg")));
+    // What a cell's ssh starts to ask for a password: this program again (the
+    // AppImage as a whole, where it is one, so that it finds its libraries).
+    jot::Kernel::askpassProgram = qEnvironmentVariableIsEmpty("APPIMAGE") ? QCoreApplication::applicationFilePath()
+                                                                          : qEnvironmentVariable("APPIMAGE");
 
     const QStringList args = app.arguments();
-    QString file;
-    for (int i = 1; i < args.size(); ++i)
-        if (!args[i].startsWith('-'))
+    QString file, leftover;
+    for (int i = 1; i < args.size(); ++i) {
+        if (args[i] == "--restore" && i + 1 < args.size())
+            leftover = args[++i];       // (from offerRecovery: an unsaved document of a window that went down)
+        else if (!args[i].startsWith('-'))
             file = args[i];
+    }
     if (!file.isEmpty() && jot::MainWindow::elsewhere(file))
         return 0;       // open already: that window has come forward
     jot::MainWindow window;
@@ -81,7 +92,10 @@ int main(int argc, char **argv)
         window.open(file);
         if (window.windowFilePath().isEmpty() && jot::MainWindow::elsewhere(file, false))
             return 0;   // another window, started in the same moment, took it and has come forward
-    } else
+    } else if (!leftover.isEmpty()) {
+        window.restoreLeftover(leftover);
+    } else {
         window.offerRecovery();
+    }
     return app.exec();
 }

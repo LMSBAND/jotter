@@ -6,6 +6,8 @@
     <file>libraries_worker.py</file>
     <file>mathtext_worker.py</file>
     <file>update_worker.py</file>
+    <file>meme_worker.py</file>
+    <file>fonts/anton/Anton-Regular.ttf</file>
     <file>fonts/atkinson/AtkinsonHyperlegibleNext-Bold.ttf</file>
     <file>fonts/atkinson/AtkinsonHyperlegibleNext-BoldItalic.ttf</file>
     <file>fonts/atkinson/AtkinsonHyperlegibleNext-Italic.ttf</file>

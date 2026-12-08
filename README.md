@@ -72,6 +72,7 @@ Type. Markdown habits work as you go: `# ` heading, `- ` list, `1. ` numbered,
 | Alt+Enter | new paragraph below the cell or table you are in |
 | Ctrl+Alt+C / Ctrl+Alt+P | new code cell / new plot |
 | Ctrl+Alt+F | a storyboard frame for the line you are on |
+| Ctrl+Alt+M | a meme |
 | Ctrl+Shift+H | hide or show a cell's code (its output stays) |
 | Hide All Code (toolbar) | hide every cell's code at once; click again to bring it back |
 | Ctrl+M | formula (LaTeX) |
@@ -82,8 +83,18 @@ Type. Markdown habits work as you go: `# ` heading, `- ` list, `1. ` numbered,
 Python cells share one session per document, top to bottom, like a notebook:
 variables carry over, plots appear under the cell. Click a cell's language tag
 to change it; click the triangle to run; click the x to delete the cell and
-what it printed (Ctrl+Z brings both back). Paste or drop pictures straight in and
-drag a corner to resize. Tab walks table cells.
+what it printed (Ctrl+Z brings both back). What a cell printed changes when it
+runs again (or with Clear Output), not by typing: Backspace held down in the
+text below a cell stops there, and what is pasted into it goes on a line of
+its own below the cell. Paste or drop pictures straight in and drag a corner
+to resize. Tab walks table cells.
+
+Insert > Meme (Ctrl+Alt+M) puts words on a picture the way memes do: white
+capitals with a black edge at the top and the bottom (Impact, or Anton where
+the computer has no Impact), or a caption on white above the picture. The
+picture is one of your own, one on the clipboard, or one of the hundred most
+used templates, which Jotter fetches from imgflip.com when that button is
+pressed and keeps for a week. The meme goes in as an ordinary picture.
 
 While you type in a cell, a small list offers to finish the line with what the
 document already holds: lines of its other cells, `code` in its text, what its
@@ -142,13 +153,26 @@ is forgotten.
 `BASH` there names the bash that `bash` cells run with
 (`BASH=C:\Tools\Git\bin\bash.exe`). Without it Jotter uses the one on the
 PATH; on Windows, the one Git for Windows installs.
-A cell has nobody at its keyboard, so a tool that stops for a password (`sudo`,
-`ssh`, `steamcmd`) fails; the tick box under the variables has Jotter ask for
-it in a window instead and hand it to the tool (not on Windows, and not from a
-Python cell). Cancel there stops the cell.
+A cell has nobody at its keyboard, so a tool that stops for a password would
+fail. `ssh`, `git` and `sudo -A` ask Jotter instead: it is their askpass
+program in every cell (unless `SSH_ASKPASS`, `GIT_ASKPASS` or `SUDO_ASKPASS`
+name another), and brings up a small window for the password, or for yes or
+no when ssh meets a machine for the first time. For the rest (`sudo`,
+`steamcmd`, a `[Y/n]` a command stops at) there is the tick box under the
+variables: with it on, Jotter asks in a window and hands the answer to the tool
+(not from a Python cell). It is on by default on Windows, where a `sudo` on
+another machine wants `ssh host sudo -S command`, or `ssh -tt host sudo
+command`. Cancel there stops the cell. Stop takes down the cell's command and
+everything it started.
+
+On Windows, `python` in a bash or PowerShell cell is the Python Jotter ships
+with when the only other one is the Microsoft Store's "install Python" stub.
+bash takes `\` for an escape, so write Windows paths there as `C:/Users/...`
+(or `/c/Users/...`).
 
 Help > Check for Updates asks GitHub whether a newer release is out. The
-Windows installer and the AppImage then fetch it and put it in their own place;
+Windows installer and the AppImage then fetch it, check it against the
+release's `SHA256SUMS`, and put it in their own place;
 a build from source or an unpacked tarball is shown the download page. Nothing
 is asked of the network before that is chosen.
 
@@ -197,6 +221,8 @@ they are not in what is exported.
 `notes.md` is ordinary Markdown; pictures live beside it in `notes.assets/`.
 Its saves are in `.notes.history/`, which is a git repository with a commit for
 each (`git --git-dir=.notes.history log`); Jotter needs no git to write or read it.
+Any other file's saves are under its whole name (`.notes.txt.history/` for
+`notes.txt`), so two files with one name before the dot never share them.
 
 ````
 ```python                 a cell
@@ -253,6 +279,8 @@ Opening a document never runs anything; outputs are stored in the file.
 | `src/history.*` | the saves of a document, kept beside it as a git repository |
 | `src/storyboard.*` | the storyboard panel: frames to draw in, the pens |
 | `src/kernel.*`, `data/kernel_worker.py` | running cells; the Python session |
+| `src/askpass.*` | Jotter as the askpass program of a cell's ssh, git and sudo -A |
+| `src/meme.*`, `data/meme_worker.py` | Insert > Meme: the words drawn on, the templates fetched |
 | `src/mathtex.*`, `data/mathtext_worker.py` | formulas to images: LaTeX, or matplotlib where there is none |
 | `src/exporter.*`, `src/pdfhelper.cpp` | HTML and PDF export |
 | `src/mainwindow.*` | window, menus, files, crash recovery |

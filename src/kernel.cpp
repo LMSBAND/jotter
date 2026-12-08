@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -110,6 +111,91 @@ QString bashProgram()
     return QStandardPaths::findExecutable("bash");
 }
 
+// A process that can be stopped together with everything it started: a shell
+// cell's server, the program a C cell built, what a Python cell's `!` ran.
+// Killing just the process would leave those running, and holding the pipe
+// its output comes through. On Linux and the Mac it leads a process group of
+// its own; on Windows it is put in a job object as soon as it has started.
+// What is left running after a cell ends of itself is left alone, as a
+// terminal would.
+class GroupProcess : public QProcess
+{
+public:
+    explicit GroupProcess(QObject *parent) : QProcess(parent) {}
+    ~GroupProcess() override
+    {
+#ifdef Q_OS_WIN
+        if (m_job)
+            CloseHandle(m_job);
+#endif
+    }
+    void adopt()    // right after start()
+    {
+#ifdef Q_OS_WIN
+        if (m_job || state() == QProcess::NotRunning)
+            return;
+        m_job = CreateJobObjectW(nullptr, nullptr);
+        if (!m_job)
+            return;
+        HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(processId()));
+        if (!process || !AssignProcessToJobObject(m_job, process)) {
+            CloseHandle(m_job);
+            m_job = nullptr;
+        }
+        if (process)
+            CloseHandle(process);
+#endif
+    }
+    void stopTree()
+    {
+#ifdef Q_OS_WIN
+        if (m_job)
+            TerminateJobObject(m_job, 1);
+#else
+        if (processId() > 0)
+            ::kill(-pid_t(processId()), SIGKILL);
+#endif
+        kill();
+    }
+
+protected:
+#ifndef Q_OS_WIN
+    void setupChildProcess() override
+    {
+        ::setpgid(0, 0);
+    }
+#endif
+
+private:
+#ifdef Q_OS_WIN
+    HANDLE m_job = nullptr;
+#endif
+};
+
+void stopTree(QProcess *p)
+{
+    if (auto *g = dynamic_cast<GroupProcess *>(p))
+        g->stopTree();
+    else
+        p->kill();
+}
+
+// A last line that asks something and waits for the answer: a password
+// (secret), or yes or no. Escape sequences already taken out.
+bool asksSecret(const QString &line)
+{
+    static const QRegularExpression rx(QStringLiteral(R"((password|passphrase|passcode|\bPIN\b|token)[^\n]*[:?]\s*$)"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return rx.match(line).hasMatch();
+}
+
+bool asksQuestion(const QString &line)
+{
+    static const QRegularExpression rx(QStringLiteral(R"((\(yes/no[^)]*\)\s*\??|\[y(es)?/n(o)?\]\s*\??|\(y/n\)\s*\??|\[y/N\]|\[Y/n\])\s*:?\s*$)"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return rx.match(line).hasMatch();
+}
+
 #ifdef Q_OS_WIN
 const char *const kSystemPython = "python";     // (python3.exe there is the Store's "install Python" stub)
 
@@ -146,10 +232,10 @@ QString decodeOutput(const QByteArray &bytes)
 // A process that reads from a terminal of its own, which is also the one
 // /dev/tty names for it and its children. What it prints still comes through
 // the pipe, so tools go on seeing that nobody is watching (no colours, no pager).
-class TerminalProcess : public QProcess
+class TerminalProcess : public GroupProcess
 {
 public:
-    explicit TerminalProcess(QObject *parent) : QProcess(parent)
+    explicit TerminalProcess(QObject *parent) : GroupProcess(parent)
     {
         m_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (m_master < 0)
@@ -181,9 +267,11 @@ public:
 protected:
     void setupChildProcess() override
     {
-        if (m_master < 0)
+        if (m_master < 0) {
+            GroupProcess::setupChildProcess();
             return;
-        ::setsid();
+        }
+        ::setsid();         // (which makes it the leader of a process group as well)
         ::ioctl(m_slave, TIOCSCTTY, 0);
         ::dup2(m_slave, STDIN_FILENO);
     }
@@ -229,8 +317,11 @@ void Kernel::Job::add(const QString &s, Item::Type type)
         items.append(Item{type, s});
 }
 
+QString Kernel::askpassProgram;
+
 Kernel::Kernel(QObject *parent) : QObject(parent)
 {
+    m_token = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
     m_watch.setInterval(150);
     connect(&m_watch, &QTimer::timeout, this, &Kernel::watchTerminal);
 }
@@ -286,6 +377,32 @@ QProcessEnvironment pythonEnvironment(const QString &python)
         env.insert("PATH", dir + ";" + dir + "\\Scripts;" + env.value("PATH"));
 #endif
     }
+    return env;
+}
+
+// What every cell runs with: the user's variables, Jotter as the program that
+// asks for passwords (where nothing else is named for that), and on Windows
+// Jotter's own Python where "python" would otherwise be the Store's stub.
+QProcessEnvironment Kernel::cellEnvironment(QProcessEnvironment env) const
+{
+#ifdef Q_OS_WIN
+    const QString bundled = bundledPython();
+    const QString onPath = QStandardPaths::findExecutable("python");
+    if (!bundled.isEmpty() && (onPath.isEmpty() || onPath.contains("WindowsApps", Qt::CaseInsensitive))) {
+        const QString dir = QDir::toNativeSeparators(QFileInfo(bundled).absolutePath());
+        env.insert("PATH", dir + ";" + dir + "\\Scripts;" + env.value("PATH"));
+    }
+#endif
+    if (!askpassProgram.isEmpty()) {
+        for (const char *name : {"SSH_ASKPASS", "GIT_ASKPASS", "SUDO_ASKPASS"})
+            if (!env.contains(name) && !m_env.contains(name))
+                env.insert(name, askpassProgram);
+        if (!env.contains("SSH_ASKPASS_REQUIRE") && !m_env.contains("SSH_ASKPASS_REQUIRE"))
+            env.insert("SSH_ASKPASS_REQUIRE", "force");     // ssh asks through it even where it has a terminal
+        env.insert("JOTTER_ASKPASS", "1");
+    }
+    for (auto it = m_env.constBegin(); it != m_env.constEnd(); ++it)
+        env.insert(it.key(), it.value());
     return env;
 }
 
@@ -365,9 +482,10 @@ void Kernel::interrupt()
     m_queue.clear();
     if (!m_job)
         return;
-    if (m_once)
-        m_once->kill();
-    else if (m_py && m_py->state() == QProcess::Running) {
+    if (m_once) {
+        m_stopping = true;
+        stopTree(m_once);
+    } else if (m_py && m_py->state() == QProcess::Running) {
 #ifdef Q_OS_WIN
         send({{"op", "interrupt"}});        // no signals there: the worker raises it in itself
 #else
@@ -397,7 +515,7 @@ void Kernel::shutdown()
     stopPython();
     if (m_once) {
         m_once->disconnect(this);
-        m_once->kill();
+        stopTree(m_once);
         m_once->waitForFinished(500);
         delete m_once;
         m_once = nullptr;
@@ -418,6 +536,9 @@ void Kernel::pump()
         return;
     m_job = m_queue.dequeue();
     setState("busy");
+#ifdef Q_OS_WIN
+    AllowSetForegroundWindow(ASFW_ANY);     // the window a cell's ssh brings up to ask for a password may come to the front
+#endif
     const QString name = langName(m_job->info);
     if (isPython(name) || isSql(name))
         runPython(m_job);
@@ -445,12 +566,12 @@ void Kernel::runPython(Job *job)
 {
     if (!m_py || m_py->state() == QProcess::NotRunning) {
         delete m_py;
-        m_py = new QProcess(this);
+        auto *py = new GroupProcess(this);
+        m_py = py;
         m_py->setProcessChannelMode(QProcess::MergedChannels);
         const QString exe = python.isEmpty() ? defaultPython() : python;
-        QProcessEnvironment env = pythonEnvironment(exe);
-        for (auto it = m_env.constBegin(); it != m_env.constEnd(); ++it)
-            env.insert(it.key(), it.value());
+        QProcessEnvironment env = cellEnvironment(pythonEnvironment(exe));
+        env.insert("JOTTER_KERNEL_TOKEN", QString::fromLatin1(m_token));
         m_py->setProcessEnvironment(env);
         m_py->setWorkingDirectory(job->cwd);
         connect(m_py, &QProcess::readyReadStandardOutput, this, &Kernel::readPython);
@@ -479,6 +600,7 @@ void Kernel::runPython(Job *job)
         delete m_decoder;
         m_decoder = QTextCodec::codecForName("UTF-8")->makeDecoder();
         m_py->start(exe, {"-u", scriptPath("kernel_worker.py")});
+        py->adopt();
     } else if (job->cwd != m_pyCwd) {
         m_pyCwd = job->cwd;
         send({{"op", "chdir"}, {"path", job->cwd}});
@@ -502,7 +624,7 @@ void Kernel::stopPython()
     QProcess *p = m_py;
     m_py = nullptr;
     p->disconnect(this);
-    p->kill();
+    stopTree(p);        // with whatever its `!` lines started
     p->waitForFinished(1000);
     delete p;
 }
@@ -510,7 +632,8 @@ void Kernel::stopPython()
 void Kernel::readPython()
 {
     // Everything the cell prints arrives verbatim; control records are
-    // \x1e{json}\n and may start anywhere, even mid-line.
+    // \x1e<token>{json}\n and may start anywhere, even mid-line. The token is
+    // this session's own, so a \x1e that a cell prints is text like any other.
     if (!m_py)
         return;
     m_buf += m_py->readAllStandardOutput();
@@ -518,21 +641,31 @@ void Kernel::readPython()
         if (m_job)
             m_job->add(m_decoder->toUnicode(bytes));
     };
-    while (!m_buf.isEmpty()) {
-        const int mark = m_buf.indexOf(kMark);
+    const QByteArray lead = kMark + m_token;
+    int from = 0;           // where to look for the next mark: what is before it is the cell's
+    while (from < m_buf.size()) {
+        const int mark = m_buf.indexOf(kMark, from);
         if (mark < 0) {
             text(m_buf);
             m_buf.clear();
             return;
         }
+        const QByteArray seen = m_buf.mid(mark, lead.size());
+        if (!lead.startsWith(seen)) {       // not ours: the cell printed it
+            from = mark + 1;
+            continue;
+        }
         if (mark > 0) {
             text(m_buf.left(mark));
             m_buf.remove(0, mark);
         }
+        from = 0;
+        if (seen.size() < lead.size())
+            return;         // perhaps a record: the rest of its start has not come yet
         const int end = m_buf.indexOf('\n');
         if (end < 0)
             return;         // control record not complete yet
-        const QByteArray record = m_buf.mid(1, end - 1);
+        const QByteArray record = m_buf.mid(lead.size(), end - lead.size());
         m_buf.remove(0, end + 1);
         const QJsonObject msg = QJsonDocument::fromJson(record).object();
         const QString type = msg.value("type").toString();
@@ -547,6 +680,10 @@ void Kernel::readPython()
             if (!m_py)
                 return;
         }
+    }
+    if (!m_buf.isEmpty()) {     // all of it the cell's (any \x1e in it was not a record)
+        text(m_buf);
+        m_buf.clear();
     }
 }
 
@@ -586,20 +723,29 @@ void Kernel::runOnce(Job *job)
     if (name == "bash" && !bashProgram().isEmpty())
         command = shellQuote(bashProgram()) + command.mid(4);       // (see bashProgram)
 
-    QProcess *p = nullptr;
+    GroupProcess *p = nullptr;
     m_onceOut.clear();
     m_said.clear();
     m_tty = -1;
     m_hidden = 0;
+    m_quiet = 0;
+    m_printed = 0;
+    m_looked = -1;
+    m_asking = false;
+    m_askedAt = -1;
+    m_stopping = false;
+    m_inputOpen = false;
 #ifndef Q_OS_WIN
     if (m_passwordPrompt) {
         auto *t = new TerminalProcess(this);
         m_tty = t->master();
         p = t;
     }
+#else
+    m_inputOpen = m_passwordPrompt;
 #endif
     if (!p)
-        p = new QProcess(this);
+        p = new GroupProcess(this);
     m_once = p;
     p->setProcessChannelMode(QProcess::MergedChannels);
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
@@ -608,26 +754,34 @@ void Kernel::runOnce(Job *job)
         const QByteArray printed = p->readAllStandardOutput();
         m_onceOut += printed;
         m_said = (m_said + printed).right(400);
+        m_printed += printed.size();
     });
     p->setWorkingDirectory(cwd);
-    if (!m_env.isEmpty()) {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        for (auto it = m_env.constBegin(); it != m_env.constEnd(); ++it)
-            env.insert(it.key(), it.value());
-        p->setProcessEnvironment(env);
-    }
-    connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p, out](int code, QProcess::ExitStatus status) {
+    p->setProcessEnvironment(cellEnvironment(QProcessEnvironment::systemEnvironment()));
+    const QString code = job->code;
+    connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p, out, name, code](int exit, QProcess::ExitStatus status) {
         if (p != m_once)
             return;
         m_once = nullptr;
+        m_asking = false;
         p->deleteLater();
         Job *job = m_job;
         if (!job)
             return;
-        const bool ok = status == QProcess::NormalExit && code == 0;
+        const bool ok = status == QProcess::NormalExit && exit == 0 && !m_stopping;
         const QString printed = decodeOutput(m_onceOut + p->readAllStandardOutput());
         if (!printed.trimmed().isEmpty())
             job->add(printed, ok ? Item::Text : Item::Error);
+#ifdef Q_OS_WIN
+        // bash takes a backslash for an escape, so C:\Users\me is C:Usersme to it.
+        static const QRegularExpression windowsPath(QStringLiteral(R"((^|[\s=])[A-Za-z]:\\[^\s'"]*)"), QRegularExpression::MultilineOption);
+        if (!ok && !m_stopping && (name == "bash" || name == "sh") && windowsPath.match(code).hasMatch())
+            job->add("\nbash takes \\ for an escape, so a Windows path loses its backslashes: write C:/Users/... "
+                     "(or /c/Users/...), or put the path in single quotes.", Item::Error);
+#else
+        Q_UNUSED(name);
+        Q_UNUSED(code);
+#endif
         QFile pic(out);
         if (pic.open(QIODevice::ReadOnly)) {
             const QByteArray data = pic.readAll();
@@ -638,8 +792,11 @@ void Kernel::runOnce(Job *job)
                 dest.write(data);
             job->items.append(Item{Item::Image, picName});
         }
-        if (!ok && job->items.isEmpty())
-            job->add(status != QProcess::NormalExit ? QString("Stopped.") : QString("Exit code %1.").arg(code), Item::Error);
+        if (m_stopping)
+            job->add(job->items.isEmpty() ? QString("Stopped.") : QString("\nStopped."), Item::Error);
+        else if (!ok && job->items.isEmpty())
+            job->add(status != QProcess::NormalExit ? QString("Stopped.") : QString("Exit code %1.").arg(exit), Item::Error);
+        m_stopping = false;
         finish(ok);
     });
     connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError err) {
@@ -657,47 +814,88 @@ void Kernel::runOnce(Job *job)
     p->start("cmd.exe", QStringList());
 #else
     p->start("sh", {"-c", command});
-    if (m_tty >= 0)
-        m_watch.start();
 #endif
-    p->closeWriteChannel();
+    p->adopt();
+    if (m_tty >= 0 || m_inputOpen)
+        m_watch.start();
+    if (!m_inputOpen)
+        p->closeWriteChannel();     // (what reads its input finds it empty, rather than waiting for nobody)
 }
 
-// A tool that is about to read a password turns its terminal's echo off and
-// leaves line editing on (an editor or a pager turns both off). Seen twice
-// running, so that the line it asks with has had time to arrive.
+// Is the running cell asking something? Looked at every 150 ms while it runs.
+//
+// A tool that is about to read a password from its terminal turns the echo
+// off and leaves line editing on (an editor or a pager turns both off): seen
+// twice running, so that the line it asks with has had time to arrive. Where
+// there is no terminal to watch (Windows), or the question is yes or no, the
+// last line printed is what tells: one that asks, left unanswered for half a
+// second with nothing more printed.
 void Kernel::watchTerminal()
 {
-#ifndef Q_OS_WIN
-    if (!m_once || m_tty < 0) {
+    if (!m_once || (m_tty < 0 && !m_inputOpen)) {
         m_watch.stop();
         return;
     }
-    m_said = (m_said + readTerminal(m_tty)).right(400);
-    struct termios t;
-    if (::tcgetattr(m_tty, &t) != 0 || (t.c_lflag & ECHO) || !(t.c_lflag & ICANON)) {
-        m_hidden = 0;
-        return;
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        const QByteArray said = readTerminal(m_tty);
+        m_said = (m_said + said).right(400);
+        m_printed += said.size();
     }
-    if (++m_hidden != 2)
+#endif
+    if (m_asking)
         return;
     static const QRegularExpression escapes(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
-    const QString seen = decodeOutput(m_said).remove(escapes).trimmed();
-    emit passwordWanted(seen.section('\n', -1).trimmed());
+    const QString seen = decodeOutput(m_said).remove(escapes).remove('\r');
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        struct termios t;
+        if (::tcgetattr(m_tty, &t) != 0 || (t.c_lflag & ECHO) || !(t.c_lflag & ICANON)) {
+            m_hidden = 0;
+        } else if (++m_hidden == 2) {
+            ask(seen.trimmed().section('\n', -1).trimmed(), true);
+            return;
+        }
+    }
 #endif
+    if (m_printed != m_looked) {
+        m_looked = m_printed;
+        m_quiet = 0;
+        return;
+    }
+    if (++m_quiet != 3 || m_printed == m_askedAt)
+        return;
+    const QString line = seen.section('\n', -1).trimmed();     // the line it stopped on, not ended
+    if (line.isEmpty())
+        return;
+    if (asksSecret(line))
+        ask(line, true);
+    else if (asksQuestion(line))
+        ask(line, false);
+}
+
+void Kernel::ask(const QString &prompt, bool secret)
+{
+    m_asking = true;
+    emit passwordWanted(prompt, secret);
 }
 
 void Kernel::answerPassword(const QString &password)
 {
-#ifndef Q_OS_WIN
-    if (!m_once || m_tty < 0 || m_hidden < 2)       // it stopped asking
+    if (!m_once || !m_asking)       // it stopped asking
         return;
+    m_asking = false;
+    m_askedAt = m_printed;
     const QByteArray line = password.toLocal8Bit() + '\n';
-    if (::write(m_tty, line.constData(), size_t(line.size())) < 0)
-        m_hidden = 0;
-#else
-    Q_UNUSED(password);
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        if (::write(m_tty, line.constData(), size_t(line.size())) < 0)
+            m_hidden = 0;
+        return;
+    }
 #endif
+    if (m_inputOpen)
+        m_once->write(line);
 }
 
 }  // namespace jot

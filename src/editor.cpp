@@ -292,16 +292,40 @@ QString Editor::cellState(const QTextBlock &block) const
     const QTextBlock head = cellHead(block);
     if (!head.isValid())
         return QString();
-    auto same = [&](const QTextCursor &c) {
-        const QTextBlock other = cellHead(c.block());
+    auto same = [&](const RunRef &ref) {
+        const QTextBlock other = headOf(ref);
         return other.isValid() && other.blockNumber() == head.blockNumber();
     };
     if (m_isRunning && same(m_running))
         return QStringLiteral("running");
-    for (const QTextCursor &c : m_queue)
-        if (same(c))
+    for (const RunRef &ref : m_queue)
+        if (same(ref))
             return QStringLiteral("queued");
     return QString();
+}
+
+Editor::RunRef Editor::runRef(const QTextBlock &head) const
+{
+    RunRef ref;
+    ref.start = QTextCursor(document());
+    ref.start.setPosition(head.position());
+    ref.start.setKeepPositionOnInsert(true);    // what is typed at the start of the line goes into the cell
+    ref.end = QTextCursor(document());
+    ref.end.setPosition(head.position() + head.length() - 1);
+    ref.empty = head.length() <= 1;
+    return ref;
+}
+
+QTextBlock Editor::headOf(const RunRef &ref) const
+{
+    if (ref.start.isNull() || ref.end.isNull() || !ref.start.atBlockStart())
+        return QTextBlock();
+    const QTextBlock head = cellHead(ref.start.block());
+    if (!head.isValid() || head != ref.start.block() || cellHead(ref.end.block()) != head)
+        return QTextBlock();
+    if (!ref.empty && ref.end.position() <= ref.start.position())
+        return QTextBlock();        // its first line went, with whatever was after it: another cell has taken its place
+    return head;
 }
 
 QTextCharFormat Editor::formatAt(int pos) const
@@ -316,6 +340,11 @@ QTextCharFormat Editor::formatAt(int pos) const
 void Editor::loadMarkdown(const QString &text, const QString &path, bool importImages)
 {
     m_queue.clear();
+    if (m_isRunning) {      // a cell of the document that is going away: what it prints has nowhere to go
+        m_running = RunRef();
+        m_stopped = true;
+        m_kernel->interrupt();
+    }
     QTextDocument *doc = document();
     m_store.docPath = path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
     m_normalizing = true;
@@ -794,6 +823,8 @@ void Editor::typeKey(QKeyEvent *e)
     const int key = e->key();
     const Qt::KeyboardModifiers mods = e->modifiers() & ~Qt::KeypadModifier;
     QTextCursor c = textCursor();
+    if (guardOutput(e, c))
+        return;
     if (key == Qt::Key_Return || key == Qt::Key_Enter) {
         if (mods == Qt::AltModifier) {
             paragraphBelow();
@@ -1228,6 +1259,44 @@ bool Editor::scriptTab(QTextCursor &c, bool back)
         setTextCursor(c);
     }
     return true;
+}
+
+// What a cell printed is changed by running the cell again (or clearing it),
+// not by typing: keys that would edit it do nothing there, and say so.
+// Backspace held down in the text below a cell stops at what it printed.
+// A selection that reaches beyond the output is the user's to delete.
+bool Editor::guardOutput(QKeyEvent *e, QTextCursor &c)
+{
+    auto isOut = [](const QTextBlock &b) { return b.isValid() && kindOf(b) == Output && !tableOf(b); };
+    const int key = e->key();
+    const Qt::KeyboardModifiers mods = e->modifiers() & ~Qt::KeypadModifier;
+    const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
+    const bool typing = !e->text().isEmpty() && e->text().at(0).isPrint() && !(mods & (Qt::ControlModifier | Qt::AltModifier));
+    bool eat = false;
+    if (c.hasSelection()) {
+        const QTextBlock first = document()->findBlock(c.selectionStart()), last = document()->findBlock(c.selectionEnd());
+        for (QTextBlock b = first; b.isValid(); b = b.next()) {
+            if (!isOut(b))
+                return false;
+            if (b == last)
+                break;
+        }
+        eat = key == Qt::Key_Backspace || key == Qt::Key_Delete || key == Qt::Key_Tab || typing
+              || (enter && mods == Qt::NoModifier) || e->matches(QKeySequence::Cut);
+    } else {
+        const QTextBlock b = c.block();
+        if (key == Qt::Key_Backspace)
+            eat = isOut(b) || (c.atBlockStart() && isOut(b.previous()));
+        else if (key == Qt::Key_Delete)
+            eat = isOut(b) || (c.atBlockEnd() && isOut(b.next()));
+        else if (isOut(b) && enter && mods == Qt::NoModifier)
+            eat = !(c.atBlockEnd() && !(b.next().isValid() && sameRun(b, b.next())));    // (at its very end: a line below, as always)
+        else if (isOut(b))
+            eat = typing || (key == Qt::Key_Tab && !(mods & (Qt::ControlModifier | Qt::AltModifier)));
+    }
+    if (eat)
+        emit status(tr("What a cell printed changes when the cell runs again (or with Clear Output on the cell's right-click menu)."));
+    return eat;
 }
 
 bool Editor::handleBackspace(QTextCursor &c)
@@ -1821,6 +1890,10 @@ void Editor::pasteMarkdownText(const QString &markdown, bool importImages, const
 void Editor::insertFromMimeData(const QMimeData *source)
 {
     QTextCursor c = textCursor();
+    if (kindOf(c.block()) == Output && kindOf(document()->findBlock(c.selectionStart())) == Output) {
+        paragraphBelow();       // not into what a cell printed (see guardOutput): on a line of its own below the cell
+        c = textCursor();
+    }
     const Kind kind = kindOf(c.block());
     const bool verbatim = kind == Code || kind == Output || kind == Raw || c.currentTable();
     if (kind != Code && kind != Output && kind != Raw) {

@@ -46,10 +46,31 @@ bool writeFile(const QString &path, const QByteArray &data)
 
 }  // namespace
 
+// `.notes.history` for notes.md. Any other file is named whole (`.notes.txt.history`
+// for notes.txt), so that notes.md and notes.txt beside it do not share one, and
+// going back through the saves of one never brings up the other. Saves that an
+// earlier Jotter kept for notes.txt as `.notes.history` stay where they are: the
+// file each save holds says whose they are.
 History::History(const QString &docPath) : m_doc(QFileInfo(docPath).absoluteFilePath())
 {
     const QFileInfo fi(m_doc);
-    m_dir = fi.absolutePath() + "/." + fi.completeBaseName() + ".history";
+    const QString base = fi.absolutePath() + "/." + fi.completeBaseName() + ".history";
+    if (fi.suffix().compare("md", Qt::CaseInsensitive) == 0) {
+        m_dir = base;
+        return;
+    }
+    m_dir = fi.absolutePath() + "/." + fi.fileName() + ".history";
+    if (QFile::exists(m_dir + "/HEAD") || !QFile::exists(base + "/HEAD"))
+        return;
+    const QString own = m_dir;
+    m_dir = base;
+    const QString newest = head();
+    bool theirs = !newest.isEmpty();
+    for (const Entry &e : entries(read(newest).tree))
+        if (e.mode != kFolder)
+            theirs = QString::fromUtf8(e.name) == fi.fileName();
+    if (!theirs)
+        m_dir = own;
 }
 
 // The folder, with what makes it a git repository. Made at the first save.
