@@ -66,13 +66,13 @@ Type ```` ```python ```` and Enter, or press Ctrl+Alt+C, and you have a cell. Pu
 ```python
 import math
 
-radius = 3
+radius = 5
 area = math.pi * radius**2
-print(f"A circle of radius {radius} has an area of {area:.2f}")
+print(f"A circle of butt {radius} has an area of {area:.2f}")
 ```
 
 ```output
-A circle of radius 3 has an area of 28.27
+A circle of butt 5 has an area of 78.54
 ```
 
 Python cells share one session per document, top to bottom, like a notebook. So `radius` is still there in the next cell. The value of a cell's last line is shown without a `print`.
@@ -83,7 +83,7 @@ round(circumference, 3)
 ```
 
 ```output
-18.85
+31.416
 ```
 
 A line that starts with `!` goes to the shell instead, in the folder the document lives in.
@@ -136,7 +136,7 @@ Theory says $E_n = n + \frac{1}{2}$, and that is what came out. The same result 
 ```python
 import matplotlib.pyplot as plt
 
-levels = 6
+levels = 10
 fig, ax = plt.subplots(figsize=(7, 4.6))
 ax.plot(x, V, color="0.4", lw=1)
 for n in range(levels):
@@ -149,7 +149,7 @@ ax.set_ylabel("energy")
 ax.set_title("A particle in a bowl, level by level")
 ```
 
-![output](tutorial.assets/out-5debc709bb5e.png)
+![output](tutorial.assets/out-855fd01002be.png)
 
 Change `levels` to 10 and press Ctrl+Enter: the picture is replaced by the new one. Drag a corner of it to resize it. Ctrl+Alt+P drops in a small plot to start from.
 
