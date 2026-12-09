@@ -3,6 +3,8 @@
 
 #include "recall.h"
 
+#include <QHash>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QSettings>
 #include <QTimer>
@@ -35,9 +37,14 @@ public:
     void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
     static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
     void learnFolder(const QString &folder);    // Cell > Seen Before > Learn a Folder, once it is known which (see recall.h)
+    void linkCell();                    // the cursor's cell becomes the function it was seen as: it follows the file from now on
+    void unlinkCell();
+    int relink(bool asked);             // linked cells take their files' text again; asked: say what came of it. How many changed
+    void librariesOutdated(const QJsonObject &newest);     // what pip could update (package -> newest version): shown in the Libraries list
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void changeEvent(QEvent *e) override;
 
 private:
     void buildUi();
@@ -88,6 +95,10 @@ private:
     bool openEnvironment(QString *text, bool mayForget);
     void checkForUpdates();
     void loadLibraries();
+    void checkLibraries();              // ask pip which libraries are out of date (the network: when Jotter starts, and when asked)
+    void markOutdated();
+    void updateLibraries(const QStringList &packages);
+    void libraryMenu(const QPoint &at);
     void learnAgain();
     void fillForget();
     void updateSeen();
@@ -120,6 +131,7 @@ private:
     QTimer m_recoveryTimer, m_wordTimer, m_seenTimer;
     Recall m_recall;                    // code seen before: the folders that were learned
     QLabel *m_seen = nullptr;           // where the cursor's cell was seen, at the foot of the window
+    bool m_toldMissing = false;         // that a linked cell's folder is not on this machine: said once a document
     QAction *m_seenOn = nullptr;
     QMenu *m_forget = nullptr;
     QPushButton *m_noticeButton = nullptr;
@@ -129,7 +141,9 @@ private:
     QTreeWidget *m_libraryList = nullptr;
     QLabel *m_libraryPython = nullptr;
     QLineEdit *m_libraryFind = nullptr;
-    QProcess *m_libraryLister = nullptr;
+    QProcess *m_libraryLister = nullptr, *m_libraryChecker = nullptr, *m_libraryUpdater = nullptr;
+    QHash<QString, QString> m_outdated; // libraries pip could update: the package, and its newest version
+    QDateTime m_librariesAt;            // when the folder cells install libraries into last changed, as far as the panel knows
     QLineEdit *m_find = nullptr, *m_replace = nullptr;
     QComboBox *m_style = nullptr, *m_face = nullptr;
     QMenu *m_faces = nullptr, *m_script = nullptr;

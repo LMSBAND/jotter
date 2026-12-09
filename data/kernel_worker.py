@@ -147,6 +147,7 @@ def shell(command):
     import subprocess
     if os.name != "nt":
         subprocess.run(command, shell=True)
+        importlib.invalidate_caches()       # it may have installed something (!pip install): import finds it now
         return
     # Windows: commands print in whichever code page they please, and waiting
     # for one cannot be interrupted. So read what it prints and pass that on as
@@ -207,9 +208,9 @@ def preprocess(code):
     for line in code.split("\n"):
         body = line.lstrip()
         indent = line[:len(line) - len(body)]
-        if body.startswith("!") or body.startswith("%matplotlib"):
+        if body.startswith("!") or body.startswith("%matplotlib") or body.startswith("%pip "):
             if _statement_starts("\n".join(lines) + "\n" if lines else ""):
-                if body.startswith("!"):
+                if body.startswith("!") or body.startswith("%pip "):
                     line = "%s__import__('__main__').shell(%r)" % (indent, body[1:])
                 else:
                     line = indent + "pass"

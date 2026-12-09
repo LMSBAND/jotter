@@ -1,6 +1,18 @@
 # Where Jotter's Windows installer is built: a MinGW cross-compiler, Qt's own
 # build for Windows, the three libraries Jotter links (built here from Ubuntu's
 # sources), the Python that gets shipped inside, and NSIS to make the installer.
+# (First, apart: R for Windows as CRAN publishes it. That is an installer, and
+# unpacking it takes a newer innoextract than the Ubuntu below has.)
+FROM ubuntu:24.04 AS winr
+RUN apt-get update && apt-get install -y --no-install-recommends innoextract curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && v=$(curl -fsSL https://cloud.r-project.org/bin/windows/base/ | grep -o 'R-[0-9.]*-win\.exe' | head -1 | sed 's/^R-//; s/-win\.exe$//') \
+    && test -n "$v" \
+    && curl -fsSL -o /tmp/r.exe "https://cloud.r-project.org/bin/windows/base/old/$v/R-$v-win.exe" \
+    && innoextract -s -d /tmp/r /tmp/r.exe && mv /tmp/r/app /opt/winR \
+    && rm -rf /tmp/r /tmp/r.exe /opt/winR/tests \
+    && test -f /opt/winR/bin/Rscript.exe && echo "$v" > /opt/winR/VERSION
+
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN sed -i 's/^# deb-src/deb-src/' /etc/apt/sources.list \
@@ -56,3 +68,6 @@ RUN url=$(curl -fsSL https://api.github.com/repos/astral-sh/python-build-standal
               Lib/site-packages/bin Lib/site-packages/share \
     && find Lib/site-packages -type d \( -name tests -o -name sample_data \) -prune -exec rm -rf {} + \
     && printf '@"%%~dp0..\\python.exe" -m pip %%*\r\n' > Scripts/pip.cmd
+
+# The R that gets shipped (unpacked above): it runs from wherever it is put.
+COPY --from=winr /opt/winR /opt/winR

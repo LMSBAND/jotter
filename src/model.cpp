@@ -29,6 +29,42 @@ QString langName(const QString &info)
     return m.hasMatch() ? m.captured(1).toLower() : QString();
 }
 
+QString infoValue(const QString &info, const QString &name)
+{
+    const QRegularExpression rx("(?:^|\\s)" + QRegularExpression::escape(name) + "=\"([^\"]*)\"");
+    const auto m = rx.match(info);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString withInfoValue(const QString &info, const QString &name, const QString &value)
+{
+    const QRegularExpression rx("\\s*(?<![^\\s])" + QRegularExpression::escape(name) + "=\"[^\"]*\"");
+    QString out = info;
+    out.remove(rx);
+    out = out.trimmed();
+    if (value.isEmpty())
+        return out;
+    QString clean = value;
+    clean.remove('"').remove('`').remove('\n');
+    static const QRegularExpression hide(QStringLiteral(R"(\s*\{?\.?hide\}?\s*$)"));    // (what hides a cell stays last)
+    const auto h = hide.match(out);
+    const QString tail = h.hasMatch() ? out.mid(h.capturedStart(0)) : QString();
+    if (h.hasMatch())
+        out = out.left(h.capturedStart(0));
+    return out + " " + name + "=\"" + clean + "\"" + tail;
+}
+
+QString cellLabel(const QString &info)
+{
+    QString text = langName(info);
+    if (text.isEmpty())
+        text = QStringLiteral("text");
+    const QString from = infoValue(info, QStringLiteral("from"));
+    if (!from.isEmpty())
+        text += QString::fromUtf8(" \xE2\x86\x90 ") + from.section('#', 0, 0).section('/', -1);
+    return text;
+}
+
 QTextTable *tableOf(const QTextBlock &block)
 {
     return QTextCursor(block).currentTable();

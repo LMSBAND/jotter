@@ -48,6 +48,7 @@
 #include <QCryptographicHash>
 #include <QTextCodec>
 #include <QScrollBar>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -3456,11 +3457,12 @@ static void test_history()
 // gibberish (the same name always into the same), and its comments gone.
 static QString nameless(const QString &text, const QString &comment)
 {
-    static const QSet<QString> own = QString(
+    static const QStringList ownWords = QString(
         "False None True and as assert async await break case class continue def del elif else except "
         "finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield "
         "func var const extends signal static void null true false self enum export onready preload setget tool "
-        "function local instance loop this end then do repeat until nil").split(' ').toSet();
+        "function local instance loop this end then do repeat until nil").split(' ');
+    static const QSet<QString> own(ownWords.begin(), ownWords.end());
     static const QRegularExpression name(R"(\b[A-Za-z_]\w*\b)");
     QStringList out;
     for (const QString &line : text.split('\n')) {
@@ -3828,11 +3830,408 @@ static void test_recall()
         Recall(QString()).forget(dir.path());
     }
 
+    // a cell that is the function itself, not a copy of it
+    {
+        QTemporaryDir place;
+        auto put = [&](const QString &name, const QString &text) {
+            QDir().mkpath(QFileInfo(place.path() + "/" + name).absolutePath());
+            QFile f(place.path() + "/" + name);
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(text.toUtf8());
+        };
+        put("skatepark/skate/game.gd", skate);
+        put("skatepark/.git/config", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:someone/skatepark.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
+        CHECK_EQ(Recall::repoOf(place.path() + "/skatepark/skate"), QString("https://github.com/someone/skatepark.git"));
+        put("other/.git/config", "[remote \"upstream\"]\n\turl = https://someone:secret@example.org/other.git\n");
+        CHECK_EQ(Recall::repoOf(place.path() + "/other"), QString("https://example.org/other.git"));
+        CHECK_EQ(Recall::repoOf(place.path()), QString());
+
+        Recall r(place.path() + "/kept.dat");
+        CHECK(r.learn(place.path() + "/skatepark"));
+        const QString original = skate.section('\n', 10, 13);       // _end_kick
+        QString info, code, info2, code2;
+        CHECK(!r.link("gdscript", "func _never(seen, before):\n\tseen.by(before)\n\tfor one in before:\n\t\tone.go()\n", QString(), &info, &code));
+        CHECK(r.link("gdscript", nameless(original, "#"), QString(), &info, &code));   // a copy, its names changed
+        CHECK_EQ(code, original);                                   // ...is the file's own text now
+        CHECK_EQ(infoValue(info, "from"), QString("skatepark/skate/game.gd#_end_kick"));
+        CHECK_EQ(infoValue(info, "repo"), QString("https://github.com/someone/skatepark.git"));
+        CHECK_EQ(infoValue(info, "at").size(), 8);
+        CHECK_EQ(langName(info), QString("gdscript"));
+        CHECK_EQ(cellLabel(info), QString::fromUtf8("gdscript \xE2\x86\x90 game.gd"));
+        CHECK_EQ(Recall::unlinked(info), QString("gdscript"));
+        CHECK_EQ(r.original(info), place.path() + "/skatepark/skate/game.gd");
+        CHECK(r.fetch("gdscript", original, QString(), &info2, &code2) == Recall::NotLinked);
+        CHECK(r.fetch(info, code, QString(), &info2, &code2) == Recall::Same);
+        CHECK_EQ(info2, info);
+
+        QString both, bothInfo;                                     // two functions in the cell: both are the file's
+        CHECK(r.link("gdscript", two, QString(), &bothInfo, &both));
+        CHECK_EQ(infoValue(bothInfo, "n"), QString("2"));
+        CHECK(both.startsWith("func _end_kick") && both.contains("func _revert") && both.endsWith("board.stop()"));
+
+        // the file changes: the cell is given its text as it is now
+        QString edited = skate;
+        edited.replace("\tboard.settle()\n", "\tboard.settle()\n\tboard.wax()\n");
+        put("skatepark/skate/game.gd", edited);
+        CHECK(r.fetch(info, code, QString(), &info2, &code2) == Recall::Changed);
+        CHECK(code2.contains("board.wax()"));
+        CHECK(infoValue(info2, "at") != infoValue(info, "at"));
+        CHECK(r.fetch(info2, code2, QString(), &info, &code) == Recall::Same);
+        // ...unless its text was changed in the document: then it is left alone
+        CHECK(r.fetch(info2, code2 + "\n\tprint(\"mine\")", QString(), &info, &code) == Recall::EditedHere);
+        info = info2;
+        code = code2;
+
+        // renamed and moved to another file: found by what it looks like, once the folder is learned again
+        QString moved = edited, rest = edited;
+        const int from = edited.indexOf("func _end_kick"), to = edited.indexOf("func _revert");
+        rest.remove(from, to - from);
+        moved = edited.mid(from, to - from).replace("_end_kick", "_finish_trick");
+        put("skatepark/skate/game.gd", rest);
+        put("skatepark/skate/tricks.gd", "extends Node\n\n" + moved);
+        CHECK(r.fetch(info, code, QString(), &info2, &code2) == Recall::Lost);      // (as it was learned, it is where it was)
+        CHECK(r.learn(place.path() + "/skatepark"));
+        CHECK(r.fetch(info, code, QString(), &info2, &code2) == Recall::Followed);
+        CHECK_EQ(infoValue(info2, "from"), QString("skatepark/skate/tricks.gd#_finish_trick"));
+        CHECK(code2.startsWith("func _finish_trick(board):") && code2.contains("board.wax()"));
+        CHECK(r.fetch(info2, code2, QString(), &info, &code) == Recall::Same);
+
+        // on a machine that does not have the folder; and one that has it under another name
+        Recall bare(place.path() + "/bare.dat");
+        CHECK(bare.fetch(info2, code2, QString(), &info, &code) == Recall::NoFolder);
+        CHECK(QDir(place.path()).rename("skatepark", "my-clone"));
+        CHECK(bare.learn(place.path() + "/my-clone"));
+        CHECK(bare.fetch(info2, code2, QString(), &info, &code) == Recall::Same);
+        CHECK_EQ(infoValue(info, "from"), QString("my-clone/skate/tricks.gd#_finish_trick"));
+        CHECK_EQ(bare.original(info), place.path() + "/my-clone/skate/tricks.gd");
+
+        // in the window
+        QFile::remove(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/seen-before.dat");
+        const QString docPath = place.path() + "/notes.md";
+        {
+            MainWindow w;
+            w.resize(1100, 800);
+            w.show();
+            CHECK(QTest::qWaitForWindowExposed(&w));
+            auto *ed = w.findChild<Editor *>();
+            auto *seen = w.findChild<QLabel *>("seen");
+            w.learnFolder(place.path() + "/my-clone");
+            ed->loadMarkdown("A trick.\n\n```gdscript\n" + nameless(moved.trimmed(), "#") + "\n```\n\nThe end.\n");
+            QTextCursor c = ed->textCursor();
+            c.setPosition(ed->document()->findBlockByNumber(2).position());
+            ed->setTextCursor(c);
+            w.linkCell();
+            QString cellInfo, cellCode;
+            cellSource(cellHead(ed->textCursor().block()), &cellInfo, &cellCode);
+            CHECK_EQ(infoValue(cellInfo, "from"), QString("my-clone/skate/tricks.gd#_finish_trick"));
+            CHECK(cellCode.startsWith("func _finish_trick(board):"));
+            CHECK_EQ(seen->text(), QString("From tricks.gd: _finish_trick"));
+            CHECK_EQ(int(ed->document()->findBlockByNumber(2).blockFormat().bottomMargin()), 0);    // its lines are spaced as a cell's are
+            CHECK(ed->document()->findBlockByNumber(5).blockFormat().bottomMargin() > 0);
+            CHECK(ed->toMarkdown().contains("```gdscript from=\"my-clone/skate/tricks.gd#_finish_trick\" repo=\"https://github.com/someone/skatepark.git\" at=\""));
+            CHECK(ed->toMarkdown().contains("A trick.") && ed->toMarkdown().contains("The end."));
+            ed->undoStep();                                         // making it one was an edit like any other
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK_EQ(cellInfo, QString("gdscript"));
+            CHECK(cellCode.startsWith("func q"));
+            ed->redoStep();
+            QString error;
+            CHECK(ed->save(docPath, &error));
+
+            // the file is edited (in another window, say): the cell has it when this window is asked
+            QString more = moved;
+            more.replace("\tboard.wax()\n", "\tboard.wax()\n\tboard.shine()\n");
+            put("my-clone/skate/tricks.gd", "extends Node\n\n" + more);
+            CHECK_EQ(w.relink(true), 1);
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK(cellCode.contains("board.shine()"));
+            CHECK_EQ(ed->document()->findBlockByNumber(0).text(), QString("A trick."));
+            CHECK_EQ(w.relink(true), 0);
+
+            // typed in: it is the document's own now, and the file no longer changes it
+            c.setPosition(cellTail(cellHead(ed->document()->findBlockByNumber(2))).position());
+            c.movePosition(QTextCursor::EndOfBlock);
+            c.insertText("  # mine");
+            put("my-clone/skate/tricks.gd", "extends Node\n\n" + moved);
+            CHECK_EQ(w.relink(true), 0);
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK(cellCode.endsWith("# mine"));
+            ed->setTextCursor(c);
+            w.unlinkCell();
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK_EQ(cellInfo, QString("gdscript"));
+            ed->document()->setModified(false);
+        }
+        {
+            // opened later: the saved text is old, the page has the file's
+            MainWindow w;
+            w.show();
+            CHECK(QTest::qWaitForWindowExposed(&w));
+            put("my-clone/skate/tricks.gd", "extends Node\n\n" + QString(moved).replace("board.wax()", "board.polish()"));
+            w.open(docPath);
+            auto *ed = w.findChild<Editor *>();
+            QString cellInfo, cellCode;
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK(cellCode.contains("board.polish()"));
+            CHECK(!ed->document()->isModified());
+            Recall(QString()).forget(place.path() + "/my-clone");
+            w.relink(true);                                         // nothing learned any more: the page keeps what it has
+            cellSource(cellHead(ed->document()->findBlockByNumber(2)), &cellInfo, &cellCode);
+            CHECK(cellCode.contains("board.polish()"));
+            CHECK(w.statusBar()->currentMessage().contains("https://github.com/someone/skatepark.git"));
+        }
+    }
+
     const QString tryThese = qEnvironmentVariable("JOTTER_RECALL_TRY");
     if (!tryThese.isEmpty())
         tryRecall(tryThese.split(':', Qt::SkipEmptyParts));
 }
 
+
+// `pip install` in a cell: into Jotter's own folder, and importable at once.
+static void test_pip()
+{
+#ifndef Q_OS_WIN
+    Kernel k;
+    QTemporaryDir tmp;
+    QVector<QString> said;
+    QVector<bool> oks;
+    auto run = [&](const QString &info, const QString &code) {
+        k.run(info, code, tmp.path(), tmp.path(), [&](const QVector<Kernel::Item> &items, bool ok) {
+            QString all;
+            for (const Kernel::Item &item : items)
+                all += item.text;
+            said.append(all);
+            oks.append(ok);
+        });
+    };
+    auto wait = [&](int n) {
+        QElapsedTimer t;
+        t.start();
+        while (said.size() < n && t.elapsed() < 120000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        return said.size() >= n;
+    };
+    const QString libs = librariesDir(defaultPython());
+    CHECK(!libs.isEmpty() && QFileInfo(libs).isDir());
+    QFile::remove(libs + "/jotterdemo.py");
+    QDir(libs + "/jotterdemo-1.0.dist-info").removeRecursively();
+
+    // a library made on the spot, so that nothing has to be fetched
+    run("python",
+        "import zipfile\n"
+        "with zipfile.ZipFile('jotterdemo-1.0-py3-none-any.whl', 'w') as z:\n"
+        "    z.writestr('jotterdemo.py', 'hello = \"from a wheel\"\\n')\n"
+        "    z.writestr('jotterdemo-1.0.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: jotterdemo\\nVersion: 1.0\\n')\n"
+        "    z.writestr('jotterdemo-1.0.dist-info/WHEEL', 'Wheel-Version: 1.0\\nGenerator: jotter\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n"
+        "    z.writestr('jotterdemo-1.0.dist-info/RECORD', 'jotterdemo.py,,\\njotterdemo-1.0.dist-info/METADATA,,\\n"
+        "jotterdemo-1.0.dist-info/WHEEL,,\\njotterdemo-1.0.dist-info/RECORD,,\\n')\n"
+        "try:\n"
+        "    import jotterdemo\n"
+        "except ImportError:\n"
+        "    print('not yet')\n");
+    run("python", "%pip install --quiet --no-index --find-links . jotterdemo\nimport jotterdemo\nprint(jotterdemo.hello)");
+    run("bash", "pip --version >/dev/null && pip list 2>/dev/null | grep -c jotterdemo");
+    run("python", "!pip uninstall --yes --quiet jotterdemo\nprint('gone')");
+    if (!wait(4)) {
+        CHECK(!"pip timed out");
+        return;
+    }
+    CHECK_EQ(said[0].trimmed(), QString("not yet"));
+    CHECK(oks[1]);
+    CHECK_EQ(said[1].trimmed(), QString("from a wheel"));
+    CHECK_EQ(said[2].trimmed(), QString("1"));
+    CHECK_EQ(said[3].trimmed(), QString("gone"));
+    CHECK(!QFile::exists(libs + "/jotterdemo.py"));
+#endif
+
+    {   // an update leaves the older version's record behind: it is cleared away
+        QTemporaryDir kept;
+        QDir d(kept.path());
+        d.mkpath("six-1.15.0.dist-info");
+        d.mkpath("python_dateutil-2.8.0.dist-info");
+        QTest::qWait(1100);
+        d.mkpath("six-1.17.0.dist-info");
+        d.mkpath("six");
+        tidyLibraries(kept.path());
+        CHECK_EQ(d.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name).join(" "),
+                 QString("python_dateutil-2.8.0.dist-info six six-1.17.0.dist-info"));
+    }
+
+    // libraries that are out of date: marked in the list (what pip says is given here: the tests do not ask the network)
+    {
+        MainWindow w;
+        w.show();
+        CHECK(QTest::qWaitForWindowExposed(&w));
+        QTreeWidgetItem *numpy = nullptr, *pylab = nullptr;
+        QElapsedTimer t;
+        t.start();
+        while (!(numpy && pylab) && t.elapsed() < 30000) {     // (the list is filled beside the window, when Python has answered)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            for (QTreeWidget *list : w.findChildren<QTreeWidget *>()) {
+                for (int g = 0; g < list->topLevelItemCount(); ++g) {
+                    for (int i = 0; i < list->topLevelItem(g)->childCount(); ++i) {
+                        QTreeWidgetItem *item = list->topLevelItem(g)->child(i);
+                        if (item->text(0) == "numpy")
+                            numpy = item;
+                        if (item->text(0) == "pylab")
+                            pylab = item;
+                    }
+                }
+            }
+        }
+        CHECK(numpy != nullptr && pylab != nullptr);
+        if (numpy && pylab) {
+            const QString has = numpy->text(1), plots = pylab->text(1);
+            CHECK_EQ(numpy->data(0, Qt::UserRole).toString(), QString("numpy"));
+            CHECK_EQ(pylab->data(0, Qt::UserRole).toString(), QString("matplotlib"));      // by what pip calls what it came in
+            w.librariesOutdated(QJsonObject{{"matplotlib", "99.1"}});
+            CHECK_EQ(pylab->text(1), plots + QString::fromUtf8(" \xE2\x86\x92 99.1"));
+            CHECK_EQ(numpy->text(1), has);
+            CHECK(w.statusBar()->currentMessage().startsWith("1 library can be updated"));
+            w.librariesOutdated(QJsonObject());
+            CHECK_EQ(pylab->text(1), plots);
+        }
+        QAction *atStart = nullptr;                             // asking at start can be turned off, and stays off
+        for (QAction *a : w.findChildren<QAction *>()) {
+            if (a->text() == "Look for &Newer Libraries at Start")
+                atStart = a;
+        }
+        CHECK(atStart && atStart->isCheckable() && atStart->isChecked());
+        if (atStart) {
+            atStart->trigger();
+            CHECK(!QSettings().value("libraryCheck", true).toBool());
+            atStart->trigger();
+            CHECK(QSettings().value("libraryCheck", false).toBool());
+        }
+    }
+}
+
+// R cells: one R that stays, as Python's does.
+static void test_r()
+{
+    if (rProgram().isEmpty()) {
+        std::printf("  (no R here: skipped)\n");
+        return;
+    }
+    Kernel k;
+    QTemporaryDir tmp;
+    struct Result { QVector<Kernel::Item> items; bool ok; };
+    QVector<Result> results;
+    auto run = [&](const QString &info, const QString &code) {
+        k.run(info, code, tmp.path(), tmp.path(), [&](const QVector<Kernel::Item> &items, bool ok) { results.append({items, ok}); });
+    };
+    auto wait = [&](int n) {
+        QElapsedTimer t;
+        t.start();
+        while (results.size() < n && t.elapsed() < 60000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        return results.size() >= n;
+    };
+    auto text = [&](int i) {
+        QString all;
+        for (const Kernel::Item &item : results.value(i).items)
+            if (item.type != Kernel::Item::Image)
+                all += item.text;
+        return all.trimmed();
+    };
+    CHECK(Kernel::canRun("r") && Kernel::canRun("R"));
+
+    run("r", "x <- 6\ncat('a\\n')\nx * 7");
+    run("r", "x <- x + 1\nx");                          // what one cell made the next one has
+    run("r", "plot(1:10)\nhist(c(1, 2, 2, 3))");        // each plot a picture
+    run("r", "print('before')\nstop('it broke')\nprint('after')");
+    run("python", "x = 'python has its own'\nprint(x)");
+    run("r", "f <- function(n) { warning('careful'); message('a note'); invisible(n) }\nf(3)\nnames(list(a = 1, `b c` = 2))\n\"caf\\u00e9 \\\"quoted\\\"\"");
+    run("r", "y <- (");                                 // not R
+    if (!wait(7)) {
+        CHECK(!"R timed out");
+        return;
+    }
+    CHECK(results[0].ok);
+    CHECK_EQ(text(0), QString("a\n[1] 42"));
+    CHECK_EQ(text(1), QString("[1] 7"));
+    CHECK(results[2].ok);
+    int pictures = 0;
+    for (const Kernel::Item &item : results[2].items) {
+        if (item.type == Kernel::Item::Image) {
+            ++pictures;
+            CHECK(item.text.startsWith("out-") && QFileInfo(tmp.path() + "/" + item.text).size() > 1000);
+        }
+    }
+    CHECK_EQ(pictures, 2);
+    CHECK(!results[3].ok);
+    CHECK(text(3).startsWith("[1] \"before\"") && text(3).contains("it broke") && !text(3).contains("after"));
+    CHECK_EQ(text(4), QString("python has its own"));
+    CHECK(results[5].ok);
+    CHECK_EQ(text(5), QString::fromUtf8("Warning: careful\na note\n[1] \"a\"   \"b c\"\n[1] \"caf\xC3\xA9 \\\"quoted\\\"\""));
+    CHECK(!results[6].ok);
+    CHECK(!text(6).isEmpty());
+
+    // Stop ends the cell, not the session: x is still there
+    run("r", "cat('going\\n')\nSys.sleep(30)\ncat('never\\n')");
+    QElapsedTimer t;
+    t.start();
+    while (k.output().isEmpty() && t.elapsed() < 20000)     // (what it prints shows as it comes)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    CHECK(!k.output().isEmpty());
+    k.interrupt();
+    run("r", "x");
+    CHECK(wait(9));
+    CHECK(!results.value(7).ok);
+    CHECK(text(7).startsWith("going") && !text(7).contains("never"));
+#ifndef Q_OS_WIN
+    CHECK_EQ(text(8), QString("[1] 7"));
+#endif
+    k.restart();                                            // a new one knows nothing of it
+    run("r", "exists('x')");
+    CHECK(wait(10));
+    CHECK_EQ(text(9), QString("[1] FALSE"));
+
+    // live values in the text, worked out in R
+    {
+        QJsonArray got;
+        bool done = false;
+        run("r", "x <- 7\nwhen <- as.Date('2026-12-09')");
+        CHECK(wait(11));
+        CHECK(k.evaluate("r", {"x * 6", "paste('a', 'b')", "nope", "c(1.5, 2, 1/3)", "plot(1:3)", "when", "x > 3", "1e6"}, tmp.path(), tmp.path(),
+                         [&](const QJsonArray &values) { got = values; done = true; }));
+        QElapsedTimer waited;
+        waited.start();
+        while (!done && waited.elapsed() < 30000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        CHECK_EQ(got.size(), 8);
+        auto value = [&](int i) { return got.at(i).toObject().value("text").toString(); };
+        CHECK_EQ(value(0), QString("42"));
+        CHECK_EQ(value(1), QString("a b"));
+        CHECK(!got.at(2).toObject().value("ok").toBool() && value(2).contains("nope"));
+        CHECK_EQ(value(3), QString("1.5, 2, 0.333333"));
+        CHECK(got.at(4).toObject().value("image").toString().startsWith("out-"));
+        CHECK_EQ(value(5), QString("2026-12-09"));
+        CHECK_EQ(value(6), QString("TRUE"));
+        CHECK_EQ(value(7), QString("1000000"));
+        k.restart();
+        CHECK(!k.evaluate("r", {"x"}, tmp.path(), tmp.path(), [](const QJsonArray &) {}));     // no session: nothing new to say
+    }
+
+    // the same name in Python and in R: a live value is the one of the cell above it
+    if (Kernel::canRun("python")) {
+        Typist t;
+        t.ed.loadMarkdown("<span data-expr=\"answer\"></span> at the top.\n\n"
+                          "```python\nanswer = 'from python'\n```\n\n"
+                          "Python says <span data-expr=\"answer\"></span>.\n\n"
+                          "```r\nanswer <- 'from R'\nonly_r <- 2\n```\n\n"
+                          "R says <span data-expr=\"answer\"></span> and <span data-expr=\"only_r * 21\"></span>.\n");
+        t.ed.runAll();
+        QElapsedTimer waited;
+        waited.start();
+        while (!t.md().contains("<span data-expr=\"only_r * 21\">42</span>") && waited.elapsed() < 60000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(t.md().contains("<span data-expr=\"answer\">from python</span> at the top."));       // (none above: the first below)
+        CHECK(t.md().contains("Python says <span data-expr=\"answer\">from python</span>."));
+        CHECK(t.md().contains("R says <span data-expr=\"answer\">from R</span> and <span data-expr=\"only_r * 21\">42</span>."));
+    }
+}
 
 int main(int argc, char **argv)
 {
@@ -3891,6 +4290,8 @@ int main(int argc, char **argv)
         {"history", test_history},
         {"file_cells", test_file_cells},
         {"recall", test_recall},
+        {"pip", test_pip},
+        {"r", test_r},
     };
     int ran = 0;
     for (const auto &t : tests) {

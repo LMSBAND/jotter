@@ -43,6 +43,7 @@ done
 
 # What a bare machine does not have: a Python that can plot, and a dictionary.
 cp -a /opt/winpy/python $APP/python
+cp -a /opt/winR $APP/R                  # ...and an R
 cp /usr/share/hunspell/en_US.aff /usr/share/hunspell/en_US.dic $APP/share/hunspell/
 
 VERSION=$(sed -n 's/^project(jotter VERSION \([0-9.]*\).*/\1/p' $SRC/CMakeLists.txt)

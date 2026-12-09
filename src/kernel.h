@@ -26,7 +26,16 @@ namespace jot {
 // the machine's own if it can plot, otherwise the one shipped beside Jotter.
 QString defaultPython();
 QString bundledPython();            // "" unless Jotter was packaged with one
+QString rProgram();                 // the Rscript that R cells run with: Jotter's own if it was packaged with one, else the machine's ("": none)
+void rEnvironment(QProcessEnvironment &env);    // ...and what it needs to be told
 QProcessEnvironment pythonEnvironment(const QString &python);
+// Where `pip install` in a cell puts a library, for this Python: a folder of
+// Jotter's own that every cell's Python looks in ("" on Windows, where the
+// Python Jotter comes with can be added to as it is).
+QString librariesDir(const QString &python);
+// pip, putting a newer version into such a folder, leaves the record of the
+// older one beside the new one's: only the newest of each library's is kept.
+void tidyLibraries(const QString &dir);
 // Helper scripts ship inside the binary; this gives one a file name.
 QString scriptPath(const QString &name);
 
@@ -81,11 +90,14 @@ public:
     void type(const QString &line);                 // a line for it (without the newline)
     void endInput();                                // Ctrl+D: nothing more is coming
 
-    // What each expression comes to in the Python session, for the live
-    // values in the text: done() gets {"ok": bool, "text": "..."} for each, in
-    // order. Queued like a cell. False (and nothing done) if there is no
-    // session running: nothing has been worked out, so there is nothing new.
-    bool evaluate(const QStringList &exprs, const QString &cwd, const QString &figdir, std::function<void(const QJsonArray &)> done);
+    // What each expression comes to in the Python session, or the R one
+    // (session: "python" or "r"), for the live values in the text: done() gets
+    // {"ok": bool, "text": "..."} for each, in order. Queued like a cell. False
+    // (and nothing done) if that session is not running: nothing has been
+    // worked out there, so there is nothing new.
+    bool evaluate(const QString &session, const QStringList &exprs, const QString &cwd, const QString &figdir,
+                  std::function<void(const QJsonArray &)> done);
+    static QString sessionOf(const QString &info);  // the session a cell runs in: "python" (SQL cells too), "r", or "" (it has none)
 
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.
@@ -120,11 +132,17 @@ private:
     void setState(const QString &state);
     void pump();
     void finish(bool ok);
-    void runPython(Job *job);
+    struct Session {
+        QProcess *proc = nullptr;   // the kernel process
+        QString cwd;
+        QByteArray buf;             // what it has sent that is not dealt with yet
+        QTextDecoder *decoder = nullptr;
+    };
+    void runSession(Job *job, Session *s);
     void runOnce(Job *job);
-    void send(const QJsonObject &msg);
-    void stopPython();
-    void readPython();
+    void send(Session *s, const QJsonObject &msg);
+    void stopSession(Session *s);
+    void readSession(Session *s);
     void watchTerminal();
     void ask(const QString &prompt, bool secret);
     void drainTerminal();
@@ -134,8 +152,8 @@ private:
     QQueue<Job *> m_queue;
     Job *m_job = nullptr;
     QMap<QString, QString> m_env;
-    QProcess *m_py = nullptr;       // the kernel process
-    QString m_pyCwd;
+    Session m_python, m_r;          // one for Python (and SQL) cells, one for R cells
+    Session *m_in = nullptr;        // the one the running cell is in (none: it is a one-shot process)
     QProcess *m_once = nullptr;     // a one-shot process
     QByteArray m_onceOut;           // what it has printed so far
     QByteArray m_said;              // the last of that, and of what it wrote to its terminal (a question, mostly)
@@ -155,8 +173,6 @@ private:
     bool m_pySecret = false;
     QByteArray m_token;             // what follows \x1e in the kernel's control records, so that a cell printing \x1e is not taken for one
     QTimer m_watch;
-    QByteArray m_buf;
-    QTextDecoder *m_decoder = nullptr;
     int m_seq = 0;
 };
 

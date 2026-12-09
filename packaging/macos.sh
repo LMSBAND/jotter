@@ -54,7 +54,8 @@ cmake -S "$SRC" -B "$WORK/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=
 cmake --build "$WORK/build" -j"$JOBS"
 
 # A relocatable Python (python-build-standalone) with what plots need, and
-# without what a read-only, plotting-only Python never uses.
+# without what a read-only, plotting Python never uses. pip stays: `pip install`
+# in a cell puts libraries in a folder of Jotter's own (librariesDir in kernel.cpp).
 if [ ! -x "$WORK/python/bin/python3" ]; then
     [ "$ARCH" = arm64 ] && PYARCH=aarch64 || PYARCH=$ARCH
     url=$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
@@ -68,9 +69,34 @@ if [ ! -x "$WORK/python/bin/python3" ]; then
         && rm -rf lib/python3.12/test lib/python3.12/idlelib lib/python3.12/tkinter lib/python3.12/turtledemo \
                   lib/python3.12/ensurepip lib/python3.12/lib2to3 lib/tcl* lib/tk* lib/itcl* lib/thread* \
                   lib/libtcl* lib/libtk* share/man include \
-                  lib/python3.12/site-packages/pip lib/python3.12/site-packages/pip-* bin/pip* \
+                  bin/pip* \
         && find lib/python3.12/site-packages -type d \( -name tests -o -name sample_data \) -prune -exec rm -rf {} + \
         && (bin/python3 -m compileall -q lib/python3.12 || true))
+fi
+
+# An R: CRAN's own for the Mac. That is an installer for /Library/Frameworks;
+# the R in it is taken out instead and, in the script that starts it, told to
+# go by where it is. (What it is linked against it names by where the installer
+# would have put it; R looks for those beside itself when they are not there.
+# Rscript goes by RHOME, which Jotter sets: rEnvironment in kernel.cpp.)
+if [ ! -x "$WORK/R/bin/Rscript" ]; then
+    pkg=$(curl -fsSL https://cloud.r-project.org/bin/macosx/ | grep -o "href=\"[^\"]*$ARCH[^\"]*\.pkg\"" | head -1 | sed 's/^href="//; s/"$//')
+    test -n "$pkg"
+    curl -fsSL -o "$WORK/R.pkg" "https://cloud.r-project.org/bin/macosx/$pkg"
+    rm -rf "$WORK/Rpkg" "$WORK/R"
+    pkgutil --expand-full "$WORK/R.pkg" "$WORK/Rpkg"
+    home=$(find "$WORK/Rpkg" -type d -path '*/R.framework/Versions/*/Resources' | head -1)
+    test -n "$home"
+    mkdir -p "$WORK/R/bin" "$WORK/R/lib"
+    cp -R "$home" "$WORK/R/lib/R"
+    rm -rf "$WORK/Rpkg" "$WORK/R.pkg" "$WORK/R/lib/R/tests"
+    sed -i '' -e 's|^R_HOME_DIR=.*|R_HOME_DIR="$(cd "$(dirname "$0")/.." \&\& pwd -P)"|' \
+        -e 's|^R_SHARE_DIR=.*|R_SHARE_DIR="${R_HOME}/share"|' -e 's|^R_INCLUDE_DIR=.*|R_INCLUDE_DIR="${R_HOME}/include"|' \
+        -e 's|^R_DOC_DIR=.*|R_DOC_DIR="${R_HOME}/doc"|' "$WORK/R/lib/R/bin/R"
+    cp "$WORK/R/lib/R/bin/Rscript" "$WORK/R/bin/Rscript"
+    printf '#!/bin/sh\nexec "$(cd "$(dirname "$0")/../lib/R/bin" && pwd -P)/R" "$@"\n' > "$WORK/R/bin/R"
+    chmod +x "$WORK/R/bin/R"
+    echo "$pkg" | sed 's|.*/R-||; s|-.*||' > "$WORK/R/VERSION"
 fi
 
 # The dictionary Jotter ships everywhere: SCOWL's en_US, as its makers publish it.
@@ -89,6 +115,7 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@MACOS@/$(sw_vers -productVersion | cut -d
 cp packaging/macos/Jotter.icns "$C/Resources/"
 cp "$WORK/build/jotter" "$C/MacOS/"
 cp -a "$WORK/python" "$C/python"
+cp -a "$WORK/R" "$C/R"
 cp "$WORK/hunspell/en_US.aff" "$WORK/hunspell/en_US.dic" "$C/share/hunspell/"
 
 # Jotter's licence, and those of what it is shipped with.

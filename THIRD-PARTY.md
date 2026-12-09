@@ -54,6 +54,8 @@ program can be built again with others in their place.
 | [NumPy](https://numpy.org) | 2.x | BSD-3-Clause |
 | [Matplotlib](https://matplotlib.org) | 3.x | the Matplotlib licence (PSF-based) |
 | What those two need: contourpy, cycler, fonttools, kiwisolver, packaging, Pillow, pyparsing, python-dateutil, tzdata | | BSD, MIT, Apache-2.0 and HPND; each has its licence in its `.dist-info` folder inside the Python |
+| [pip](https://pip.pypa.io), so that libraries can be installed from a cell | as python-build-standalone has it | MIT |
+| [R](https://www.r-project.org) and the packages it comes with (base and recommended), as built by [Posit](https://github.com/rstudio/r-builds) (Linux) and by [CRAN](https://cran.r-project.org) (Windows, Mac); on Linux also the libraries it is linked against, as Ubuntu 22.04 has them | 4.6 | GPL-2.0 or GPL-3.0 (`licenses/GPL-2.0.txt`, `licenses/GPL-3.0.txt`); R's own `COPYING` and each package's licence are in its folder. Its source is at cran.r-project.org/src/base |
 | The English dictionary (`en_US.aff`, `en_US.dic`), from [SCOWL](http://wordlist.aspell.net) | 2020.12.07 | the SCOWL licences (BSD- and MIT-like) |
 
 ## The PDF helper (Linux)

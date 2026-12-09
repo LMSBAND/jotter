@@ -2146,6 +2146,19 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
                 table->addAction(op.first, this, [this, op] { tableOp(op.second); });
         }
     }
+    {   // a cell that is a function from a learned folder (see relink): the file it is from
+        const QTextBlock head = cellHead(at.block());
+        QString info, code;
+        if (head.isValid())
+            cellSource(head, &info, &code);
+        const QString from = infoValue(info, QStringLiteral("from"));
+        if (!from.isEmpty()) {
+            QString name = from.section('#', 0, 0).section('/', -1);
+            name.replace('&', "&&");
+            menu.addSeparator();
+            menu.addAction(tr("Edit the Original (%1) in Jotter").arg(name), this, [this, info] { emit originalRequested(info); });
+        }
+    }
     QString file;       // a file's name in a cell, or in what one printed: the one the selection ends in, or the one clicked
     if (cur.hasSelection()) {
         QTextCursor last(document());
@@ -2332,9 +2345,9 @@ void Editor::tagRects(const QTextBlock &head, QRectF *play, QRectF *label, QRect
     const QRectF band = bandRect(head, runLast(head));
     const QFontMetricsF fm(theme.uiFont(0.78));
     const QString state = cellState(head);
-    QString text = langName(langOf(head));
-    if (text.isEmpty())
-        text = QStringLiteral("text");
+    QString info, code;
+    cellSource(head, &info, &code);
+    QString text = cellLabel(info);
     if (!state.isEmpty())
         text = state + QString::fromUtf8("\xE2\x80\xA6");
     const qreal h = fm.height() + 4, w = fm.horizontalAdvance(text) + 12;
@@ -2441,9 +2454,7 @@ void Editor::paintUnder(QPainter &p, const QRectF &clip, int firstVisibleY)
                 tagRects(first, &play, &label, &close);
                 QString info, code;
                 cellSource(first, &info, &code);
-                QString text = langName(info);
-                if (text.isEmpty())
-                    text = QStringLiteral("text");
+                QString text = cellLabel(info);
                 if (!state.isEmpty())
                     text = state + QString::fromUtf8("\xE2\x80\xA6");
                 p.fillRect(play.united(close).adjusted(-4, 0, 0, 0), theme.codeBg);     // keep long first lines legible

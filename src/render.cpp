@@ -42,7 +42,7 @@ KSH::Definition syntaxFor(const QString &lang)
         {"ts", "TypeScript"}, {"py", "Python"}, {"python3", "Python"}, {"ipython", "Python"}, {"c++", "C++"},
         {"cpp", "C++"}, {"h", "C"}, {"lean4", "Lean"}, {"graphviz", "dot"}, {"yml", "YAML"}, {"md", "Markdown"},
         {"tex", "LaTeX"}, {"rb", "Ruby"}, {"rs", "Rust"}, {"jsfx", "JavaScript"}, {"eel", "JavaScript"},
-        {"batch", "MS-DOS Batch"}, {"pwsh", "PowerShell"}};
+        {"batch", "MS-DOS Batch"}, {"pwsh", "PowerShell"}, {"r", "R Script"}};
     const QString key = lang.toLower();
     auto it = cache.constFind(key);
     if (it != cache.constEnd())

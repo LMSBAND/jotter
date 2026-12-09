@@ -15,7 +15,7 @@ run() {
 run 'cmake -S /src -B /work/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr >/dev/null \
      && cmake --build /work/build -j"$(nproc)" --target jotter jotter-tests'
 if [ "$1" = test ]; then
-    run "cd /tmp && PATH=/opt/python/bin:\$PATH QT_QPA_PLATFORM=offscreen /work/build/jotter-tests $2"
+    run "cd /tmp && PATH=/opt/python/bin:/opt/R/current/bin:\$PATH QT_QPA_PLATFORM=offscreen /work/build/jotter-tests $2"
 else
     install -m755 build/appimage/build/jotter "$HOME/.local/bin/jotter.new"
     mv "$HOME/.local/bin/jotter.new" "$HOME/.local/bin/jotter"     # (a Jotter that is open keeps running the old one)

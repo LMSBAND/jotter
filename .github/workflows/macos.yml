@@ -42,6 +42,10 @@ jobs:
           app="$RUNNER_TEMP/Jotter.app/Contents"
           cd "$RUNNER_TEMP"
           "$app/MacOS/jotter" --version
+          "$app/python/bin/python3" -m pip --version
+          # the R inside, with any R this machine has put out of reach too
+          [ -d /Library/Frameworks/R.framework ] && sudo mv /Library/Frameworks/R.framework /Library/Frameworks/R.framework.away
+          RHOME="$app/R/lib/R" "$app/R/bin/Rscript" -e 'cat(R.version.string, "\n"); x <- c(1, 2, 3, 10); cat("lm:", coef(lm(x ~ seq_along(x)))[2], "\n"); png("r.png"); plot(x); invisible(dev.off()); stopifnot(file.info("r.png")$size > 1000)'
           "$app/python/bin/python3" -c 'import numpy, matplotlib; print("numpy", numpy.__version__, "matplotlib", matplotlib.__version__)'
           if [ -f "$app/MacOS/jotter-pdf" ]; then
               printf '<h1>Jotter</h1><p>A page.</p>' > page.html

@@ -26,6 +26,7 @@ ManifestDPIAware true
 ; Only what Jotter put there: never the folder wholesale.
 !macro RemoveFiles
   RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\R"
   RMDir /r "$INSTDIR\platforms"
   RMDir /r "$INSTDIR\styles"
   RMDir /r "$INSTDIR\imageformats"

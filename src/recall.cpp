@@ -829,4 +829,232 @@ Recall::Answer Recall::where(const QString &code, const QString &lang, const QSt
     return answer;
 }
 
+// ---- cells that are a function from a learned folder --------------------------------
+
+namespace {
+
+struct Link {
+    QString folder, file, name, repo, at;
+    int count = 1;
+};
+
+Link linkOf(const QString &info)
+{
+    Link l;
+    const QString from = infoValue(info, "from");
+    const int hash = from.lastIndexOf('#'), slash = from.indexOf('/');
+    if (slash <= 0 || hash <= slash + 1 || hash == from.size() - 1)
+        return l;
+    l.folder = from.left(slash);
+    l.file = from.mid(slash + 1, hash - slash - 1);
+    l.name = from.mid(hash + 1);
+    l.count = qMax(1, infoValue(info, "n").toInt());
+    l.repo = infoValue(info, "repo");
+    l.at = infoValue(info, "at");
+    return l;
+}
+
+QString infoOf(const QString &info, const Link &l)
+{
+    QString out = withInfoValue(info, "from", l.folder + "/" + l.file + "#" + l.name);
+    out = withInfoValue(out, "n", l.count > 1 ? QString::number(l.count) : QString());
+    out = withInfoValue(out, "repo", l.repo);
+    return withInfoValue(out, "at", l.at);
+}
+
+// A text's stamp: the same for the same code, whatever the space its lines end
+// in, and whether they are indented with tabs or with four spaces each (a
+// document read from its file has spaces where its cells had tabs).
+QString stampOf(const QString &code)
+{
+    QStringList lines = code.split('\n');
+    for (QString &l : lines) {
+        while (!l.isEmpty() && l.back().isSpace())
+            l.chop(1);
+        int lead = 0;
+        while (lead < l.size() && (l[lead] == ' ' || l[lead] == '\t'))
+            ++lead;
+        l = l.left(lead).replace('\t', "    ") + l.mid(lead);
+    }
+    while (!lines.isEmpty() && lines.last().isEmpty())
+        lines.removeLast();
+    return QString::fromLatin1(QCryptographicHash::hash(lines.join('\n').toUtf8(), QCryptographicHash::Md5).toHex().left(8));
+}
+
+int linesOf(const Recall::Unit &u) { return qRound(std::expm1(u.f[0])); }
+
+// The text of a function (and the count - 1 after it) as its file has it now, flush left.
+bool textOf(const QString &path, const QString &name, int count, QString *text)
+{
+    QFile f(path);
+    if (QFileInfo(path).size() > kLongest || !f.open(QIODevice::ReadOnly))
+        return false;
+    QString all = QString::fromUtf8(f.readAll());
+    all.replace("\r\n", "\n");
+    const QStringList lines = all.split('\n');
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool document = suffix == "md" || suffix == "markdown";
+    const QVector<Recall::Unit> units = document ? Recall::readDocument(all) : Recall::read(all, suffix, false);
+    for (int i = 0; i + count <= units.size(); ++i) {
+        if (units[i].name != name)
+            continue;
+        int last = units[i].line;
+        bool named = true;
+        for (int k = 0; k < count; ++k) {
+            named = named && !units[i + k].name.isEmpty();
+            last = qMax(last, units[i + k].line + linesOf(units[i + k]) - 1);
+        }
+        if (!named)
+            continue;
+        QStringList body = lines.mid(units[i].line - 1, last - units[i].line + 1);
+        // Where a function runs to the next one's head, the comment above that one is not its own.
+        const Lang which = whichLang(suffix);
+        const QString comment = commentOf(suffix, which);
+        while (body.size() > 1 && (blank(body.last()) || (which != Py && !document && body.last().trimmed().startsWith(comment))))
+            body.removeLast();
+        int pad = std::numeric_limits<int>::max();
+        for (const QString &l : body) {
+            if (!blank(l))
+                pad = qMin(pad, leading(l));
+        }
+        if (pad > 0 && pad != std::numeric_limits<int>::max()) {
+            for (QString &l : body)
+                l = l.mid(pad);
+        }
+        *text = body.join('\n');
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+QString Recall::unlinked(const QString &info)
+{
+    QString out = info;
+    for (const char *name : {"from", "n", "repo", "at"})
+        out = withInfoValue(out, QString::fromLatin1(name), QString());
+    return out;
+}
+
+QString Recall::repoOf(const QString &folder)
+{
+    QDir dir(folder);
+    for (int up = 0; up < 12 && !QFileInfo(dir.filePath(".git/config")).isFile(); ++up) {
+        if (!dir.cdUp())
+            return QString();
+    }
+    QFile f(dir.filePath(".git/config"));
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    QString url, first, section;
+    for (const QString &raw : QString::fromUtf8(f.readAll()).split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith('[')) {
+            section = line;
+            continue;
+        }
+        if (!section.startsWith("[remote ") || !line.startsWith("url"))
+            continue;
+        const QString value = line.section('=', 1).trimmed();
+        if (first.isEmpty())
+            first = value;
+        if (section == "[remote \"origin\"]")
+            url = value;
+    }
+    if (url.isEmpty())
+        url = first;
+    // as anyone can clone it: no name or password in it, and https where it was ssh
+    static const QRegularExpression ssh(R"(^(?:ssh://)?(?:[^@/]+@)([^:/]+)[:/](.+)$)");
+    static const QRegularExpression user(R"(^(https?://)[^@/]+@)");
+    const auto m = ssh.match(url);
+    if (m.hasMatch() && !url.startsWith("http"))
+        url = "https://" + m.captured(1) + "/" + m.captured(2);
+    url.replace(user, "\\1");
+    return url;
+}
+
+QString Recall::original(const QString &info) const
+{
+    const Link l = linkOf(info);
+    if (l.name.isEmpty())
+        return QString();
+    for (const Folder &folder : m_folders) {
+        const QString path = folder.path + "/" + l.file;
+        if (QFileInfo(folder.path).fileName() == l.folder && QFileInfo(path).isFile())
+            return path;
+    }
+    for (const Folder &folder : m_folders) {
+        const QString path = folder.path + "/" + l.file;
+        if (folder.files.contains(l.file) && QFileInfo(path).isFile())
+            return path;
+    }
+    return QString();
+}
+
+Recall::Fetched Recall::fetch(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const
+{
+    Link l = linkOf(info);
+    if (l.name.isEmpty())
+        return NotLinked;
+    const QString stamp = stampOf(code);
+    const bool edited = !l.at.isEmpty() && l.at != stamp;       // not the text that was last taken from the file
+
+    // by its address: the folder of that name, or any that has the file
+    bool known = false;
+    QString text, in;
+    for (int pass = 0; pass < 2 && in.isEmpty(); ++pass) {
+        for (const Folder &folder : m_folders) {
+            const bool named = QFileInfo(folder.path).fileName() == l.folder;
+            known = known || named;
+            if ((pass == 0 ? named : folder.files.contains(l.file)) && textOf(folder.path + "/" + l.file, l.name, l.count, &text)) {
+                in = folder.path;
+                break;
+            }
+        }
+    }
+    Fetched how = Changed;
+    if (in.isEmpty()) {
+        // by what it looks like: renamed, moved, or the folder is under another name here
+        const Answer a = where(code, langName(info), notFile);
+        if (!a.sure || a.name.isEmpty() || !textOf(a.folder + "/" + a.file, a.name, l.count, &text))
+            return edited ? EditedHere : known ? Lost : NoFolder;
+        in = a.folder;
+        l.file = a.file;
+        l.name = a.name;
+        how = Followed;
+    }
+    const QString now = stampOf(text);
+    if (now != stamp && edited)
+        return EditedHere;
+    l.folder = QFileInfo(in).fileName();
+    l.at = now;
+    *newInfo = infoOf(info, l);
+    *newCode = now == stamp ? code : text;
+    return now == stamp && how == Changed ? Same : how;
+}
+
+bool Recall::link(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const
+{
+    const Answer a = where(code, langName(info), notFile);
+    if (!a.sure || a.name.isEmpty())
+        return false;
+    Link l;
+    l.folder = QFileInfo(a.folder).fileName();
+    l.file = a.file;
+    l.name = a.name;
+    l.count = qMax(1, a.functions);
+    QString text;
+    if (!textOf(a.folder + "/" + a.file, a.name, l.count, &text)) {
+        l.count = 1;
+        if (!textOf(a.folder + "/" + a.file, a.name, 1, &text))
+            return false;       // the file is not as it was learned
+    }
+    l.repo = repoOf(a.folder);
+    l.at = stampOf(text);
+    *newInfo = infoOf(unlinked(info), l);
+    *newCode = text;
+    return true;
+}
+
 }  // namespace jot

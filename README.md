@@ -38,6 +38,25 @@ renderer that handles ordinary formulas but not matrices or `aligned`. If the
 machine's own `python3` already has numpy and matplotlib, cells use that one
 (and so see the other packages installed there) instead of the shipped one.
 
+`pip install` works in a cell (`!pip install pandas` or `%pip install pandas` in
+a Python cell, `pip install pandas` in a bash one) on Linux and macOS, whichever
+Python the cells use: the library goes into a folder of Jotter's own
+(`~/.local/share/jotter/libraries` on Linux), where every cell's Python looks
+first, and can be imported straight away. Nothing is added to the shipped
+Python, which cannot be written to, or to the machine's own.
+
+R cells share one R session per document the way Python cells share a Python
+one: what one cell makes the next one has, and plots appear under the cell.
+The downloads carry an R too (with the packages R itself comes with), which is
+used where the machine has none of its own; `install.packages()` puts packages
+in Jotter's own folder. A live value in the text is worked out in the session
+of the Python or R cell last above it, so the same name can mean one thing in
+each.
+
+When Jotter starts it asks pip which of those libraries have something newer
+(View > Look for Newer Libraries at Start turns that off). They are marked in
+the Libraries list: right-click one to update it, or them all.
+
 `Jotter-x86_64.tar.gz` is the same build as a folder, for a machine where an
 AppImage will not start: unpack it anywhere and run `Jotter/AppRun`.
 

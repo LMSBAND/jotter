@@ -11,6 +11,7 @@
 #include "theme.h"
 
 #include <QSet>
+#include <functional>
 #include <QStringList>
 #include <QTextEdit>
 
@@ -71,6 +72,13 @@ public:
     static bool isTextFile(const QString &path);        // a file, of text, not too long to be a cell
     static QString fileLanguage(const QString &path);   // the language a cell holding that file's text is in, going by its name
     void loadFileCell(const QString &path);             // a file's text as a new cell, below the one the cursor is in
+    // A cell can be a function from a learned folder (recall.h); its fence line
+    // says which. Each cell (or only the one at `only`) is offered to `fetch`,
+    // which says what its fence line and its text are to be now (false: as they
+    // are). quiet: the change is not something typed, and Undo goes through it
+    // as through what a run printed. How many cells changed.
+    using Fetch = std::function<bool(const QString &info, const QString &code, QString *newInfo, QString *newCode)>;
+    int relink(const Fetch &fetch, bool quiet, const QTextBlock &only = QTextBlock());
 
     // ---- the storyboard: frames to doodle in, each belonging to a line ------
     struct Board { QTextBlock block; QString drawing; };
@@ -132,6 +140,7 @@ signals:
     void zoomRequested(int steps);          // Ctrl+wheel
     void filesDropped(const QStringList &paths);    // Markdown/text files dropped or pasted onto the page
     void editRequested(const QString &path);        // a file a cell names is to be opened, in a window of its own
+    void originalRequested(const QString &info);    // ...or the file a linked cell is from (its fence line)
     void pastEdits(bool undo);              // Undo (or Redo) was asked for and there is nothing typed left to undo (redo)
     void themeChanged();                    // colours, fonts or zoom
     void boardsChanged();                   // a storyboard frame came, went, moved or was drawn in

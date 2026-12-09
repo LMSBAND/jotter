@@ -80,6 +80,34 @@ public:
     // (the document the code is in).
     Answer where(const QString &code, const QString &lang, const QString &notFile = QString()) const;
 
+    // ---- cells that are a function from a learned folder ------------------------
+    // Such a cell's fence line says where its text is from:
+    //     ```python from="bloodsuckers/skate/game.gd#_end_kick" repo="https://github.com/..." at="1c9f02ab"
+    // the folder's name, the file in it, the function (n="2": and the one after
+    // it); where the folder can be cloned from, if it is a git checkout; and a
+    // stamp of the text as it was last taken from the file, by which text that
+    // was since changed in the document is known, and left alone. The text in
+    // the document is what a reader without the folder sees. One who clones it
+    // and learns the folder has the cell follow their copy: the function is
+    // looked for by its address and, if it is not there (renamed, moved, the
+    // folder under another name), by what it looks like.
+    enum Fetched {
+        NotLinked,      // the cell is not one of these
+        Same,           // its text is the file's
+        Changed,        // the file's is different now: it is given
+        Followed,       // ...and was found somewhere else than the fence line said
+        EditedHere,     // the cell's text was changed in the document: it is left alone
+        NoFolder,       // nothing by the folder's name has been learned on this machine
+        Lost,           // it has, but the function is not to be found in it
+    };
+    Fetched fetch(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const;
+    // The cell made a link to where it was seen: its fence line and the file's
+    // text. false: it was not seen, or not as a function with a name.
+    bool link(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const;
+    static QString unlinked(const QString &info);       // the fence line of an ordinary cell again
+    QString original(const QString &info) const;        // the file a linked cell is from, on this machine ("": it is not here)
+    static QString repoOf(const QString &folder);       // where a folder that is a git checkout was cloned from ("": it is none)
+
 private:
     bool save() const;
     QString m_file;

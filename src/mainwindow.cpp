@@ -306,6 +306,14 @@ MainWindow::MainWindow()
     connect(m_editor, &Editor::editRequested, this, [](const QString &path) {
         QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
     });
+    connect(m_editor, &Editor::originalRequested, this, [this](const QString &info) {
+        m_recall.load();
+        const QString path = m_recall.original(info);
+        if (path.isEmpty())
+            statusBar()->showMessage(tr("The file this cell is from is not in a folder learned on this machine."), 6000);
+        else
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
+    });
     connect(m_editor, &Editor::pastEdits, this, &MainWindow::throughSaves);
     connect(m_editor->document(), &QTextDocument::contentsChanged, &m_wordTimer, QOverload<>::of(&QTimer::start));
     connect(m_editor, &QTextEdit::selectionChanged, &m_wordTimer, QOverload<>::of(&QTimer::start));
@@ -327,6 +335,8 @@ MainWindow::MainWindow()
     updateFace();
     updateWords();
     m_editor->setFocus();
+    if (m_settings.value("libraryCheck", true).toBool() && !QStandardPaths::isTestModeEnabled())    // (the tests do not ask the network)
+        QTimer::singleShot(2500, this, &MainWindow::checkLibraries);
 }
 
 MainWindow::~MainWindow()
@@ -335,6 +345,15 @@ MainWindow::~MainWindow()
         m_libraryLister->disconnect(this);
         m_libraryLister->kill();
         m_libraryLister->waitForFinished(1000);
+    }
+    if (m_libraryChecker) {
+        m_libraryChecker->disconnect(this);
+        m_libraryChecker->kill();
+        m_libraryChecker->waitForFinished(1000);
+    }
+    if (m_libraryUpdater) {     // pip, half way through putting a library in place: it is let finish
+        m_libraryUpdater->disconnect(this);
+        m_libraryUpdater->waitForFinished(120000);
     }
 }
 
@@ -602,6 +621,11 @@ void MainWindow::buildUi()
     m_forget = seen->addMenu(tr("&Forget a Folder"));
     connect(m_forget, &QMenu::aboutToShow, this, &MainWindow::fillForget);
     seen->addSeparator();
+    // A cell that was seen can be the function itself instead of a copy of it: it follows the file.
+    add(seen, tr("&Use the Original"), QString(), QKeySequence(), [this] { linkCell(); });
+    add(seen, tr("U&nlink the Cell"), QString(), QKeySequence(), [this] { unlinkCell(); });
+    add(seen, tr("U&pdate Linked Cells"), QString(), QKeySequence(), [this] { relink(true); });
+    seen->addSeparator();
     m_seenOn = add(seen, tr("&Say Where a Cell Was Seen"), QString(), QKeySequence(), [this](bool on) {
         m_settings.setValue("seen", on);
         updateSeen();
@@ -622,6 +646,12 @@ void MainWindow::buildUi()
     m_spell->setCheckable(true);
     QAction *shortcuts = view->addAction(QString());        // the list down the left side (set up below)
     QAction *libraries = view->addAction(QString());        // ...and the one down the right
+    // Asking pip what is out of date asks the network: it can be left to the Libraries list's right-click menu.
+    QAction *newer = add(view, tr("Look for &Newer Libraries at Start"), QString(), QKeySequence(), [this](bool on) {
+        m_settings.setValue("libraryCheck", on);
+    });
+    newer->setCheckable(true);
+    newer->setChecked(m_settings.value("libraryCheck", true).toBool());
     view->addSeparator();
     add(view, tr("Zoom &In"), "zoom-in", QKeySequence(), [this] { zoomBy(1); })
         ->setShortcuts({QKeySequence(Qt::CTRL + Qt::Key_Equal), QKeySequence(Qt::CTRL + Qt::Key_Plus)});
@@ -759,6 +789,8 @@ void MainWindow::buildUi()
     m_libraryList->setFrameShape(QFrame::NoFrame);
     m_libraryList->setFocusPolicy(Qt::NoFocus);
     m_libraryList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_libraryList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_libraryList, &QWidget::customContextMenuRequested, this, &MainWindow::libraryMenu);
     m_libraryList->header()->setStretchLastSection(false);
     m_libraryList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_libraryList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -790,6 +822,19 @@ void MainWindow::buildUi()
     connect(m_editor->kernel(), &Kernel::stateChanged, this, [this](const QString &state) {
         if (state == "off" && m_libraries->isVisible())
             loadLibraries();
+        // ...and a cell may have installed a library (pip install: see librariesDir).
+        const QString python = m_editor->kernel()->python.isEmpty() ? defaultPython() : m_editor->kernel()->python;
+        const QString libs = state == "idle" ? librariesDir(python) : QString();
+        if (!libs.isEmpty()) {
+            QDateTime changed = QFileInfo(libs).lastModified();
+            if (m_librariesAt.isValid() && changed != m_librariesAt) {
+                tidyLibraries(libs);
+                changed = QFileInfo(libs).lastModified();
+                if (m_libraries->isVisible())
+                    loadLibraries();
+            }
+            m_librariesAt = changed;
+        }
     });
     m_libraries->setVisible(m_settings.value("libraries", true).toBool());
     libraries->setChecked(!m_libraries->isHidden());
@@ -1010,6 +1055,94 @@ void MainWindow::fillForget()
         m_forget->addAction(tr("No folder has been learned"))->setEnabled(false);
 }
 
+void MainWindow::linkCell()
+{
+    const QTextBlock head = cellHead(m_editor->textCursor().block());
+    if (!head.isValid()) {
+        statusBar()->showMessage(tr("Put the cursor in a code cell to use the original of it."), 5000);
+        return;
+    }
+    m_recall.load();
+    QString from;
+    const int changed = m_editor->relink([&](const QString &info, const QString &code, QString *newInfo, QString *newCode) {
+        if (!m_recall.link(info, code, m_path, newInfo, newCode))
+            return false;
+        from = infoValue(*newInfo, "from");
+        return true;
+    }, false, head);
+    if (from.isEmpty())
+        statusBar()->showMessage(tr("This cell was not seen as a function in a learned folder (Cell > Seen Before > Learn a Folder)."), 7000);
+    else
+        statusBar()->showMessage(changed ? tr("This cell is now %1 of %2, and follows the file.").arg(from.section('#', -1), from.section('#', 0, 0))
+                                         : tr("This cell is %1 of %2 already.").arg(from.section('#', -1), from.section('#', 0, 0)), 7000);
+    updateSeen();
+}
+
+void MainWindow::unlinkCell()
+{
+    const QTextBlock head = cellHead(m_editor->textCursor().block());
+    const int changed = head.isValid() ? m_editor->relink([](const QString &info, const QString &, QString *newInfo, QString *) {
+        *newInfo = Recall::unlinked(info);
+        return true;
+    }, false, head) : 0;
+    statusBar()->showMessage(changed ? tr("The cell is its own text again: it no longer follows the file.") : tr("The cursor is not in a linked cell."), 5000);
+    updateSeen();
+}
+
+int MainWindow::relink(bool asked)
+{
+    if (!m_program.isEmpty() || m_editor->cellBusy())
+        return 0;
+    m_recall.load();
+    int same = 0, taken = 0, edited = 0, lost = 0;
+    QStringList missing;        // folders this machine has not learned: where to clone them from, or their names
+    const int changed = m_editor->relink([&](const QString &info, const QString &code, QString *newInfo, QString *newCode) {
+        switch (m_recall.fetch(info, code, m_path, newInfo, newCode)) {
+        case Recall::NotLinked: return false;
+        case Recall::Same: ++same; return true;
+        case Recall::Changed: case Recall::Followed: ++taken; return true;
+        case Recall::EditedHere: ++edited; return false;
+        case Recall::Lost: ++lost; return false;
+        case Recall::NoFolder: {
+            const QString repo = infoValue(info, "repo"), name = infoValue(info, "from").section('/', 0, 0);
+            if (!missing.contains(repo.isEmpty() ? name : repo))
+                missing.append(repo.isEmpty() ? name : repo);
+            return false;
+        }
+        }
+        return false;
+    }, true);
+    if (!missing.isEmpty() && (asked || !m_toldMissing)) {
+        m_toldMissing = true;
+        statusBar()->showMessage(tr("This document uses code from %1: with that folder on this machine (cloned, say), "
+                                    "Cell > Seen Before > Learn a Folder makes its cells follow it.").arg(missing.join(", ")), 20000);
+    }
+    else if (asked) {
+        const int all = same + taken + edited + lost;
+        QStringList said;
+        if (taken)
+            said << tr("%n taken again from the file", nullptr, taken);
+        if (same)
+            said << tr("%n as the file has it", nullptr, same);
+        if (edited)
+            said << tr("%n changed here and left alone", nullptr, edited);
+        if (lost)
+            said << tr("%n not found", nullptr, lost);
+        statusBar()->showMessage(all ? tr("Linked cells: %1.").arg(said.join(", ")) : tr("This document has no linked cells."), 8000);
+    }
+    else if (taken)
+        statusBar()->showMessage(tr("%n linked cell(s) taken again from the file.", nullptr, taken), 5000);
+    return changed;
+}
+
+// Back in this window (the file a linked cell is from may have been edited in another).
+void MainWindow::changeEvent(QEvent *e)
+{
+    QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::ActivationChange && isActiveWindow() && m_editor)
+        QTimer::singleShot(0, this, [this] { relink(false); });
+}
+
 // The cell the cursor is in: said at the foot of the window if two columns or more know it.
 void MainWindow::updateSeen()
 {
@@ -1019,7 +1152,18 @@ void MainWindow::updateSeen()
         QString info, code;
         cellSource(head, &info, &code);
         m_recall.load();
-        if (!m_recall.folders().isEmpty() && !code.trimmed().isEmpty()) {
+        const QString from = infoValue(info, "from");
+        if (!from.isEmpty()) {      // a linked cell: where it is from, and how it stands with the file
+            QString newInfo, newCode;
+            const Recall::Fetched how = m_recall.fetch(info, code, m_path, &newInfo, &newCode);
+            text = tr("From %1: %2").arg(from.section('#', 0, 0).section('/', -1), from.section('#', -1));
+            text += how == Recall::EditedHere ? tr(" (changed here: it no longer follows the file)")
+                    : how == Recall::NoFolder ? tr(" (its folder is not learned on this machine)")
+                    : how == Recall::Lost ? tr(" (not found in its folder)") : QString();
+            const QString repo = infoValue(info, "repo");
+            tip = from.section('#', 0, 0) + (repo.isEmpty() ? QString() : "\n" + repo);
+        }
+        else if (!m_recall.folders().isEmpty() && !code.trimmed().isEmpty()) {
             const Recall::Answer a = m_recall.where(code, langName(info), m_path);
             if (a.sure) {
                 const QString file = QFileInfo(a.file).fileName();
@@ -1256,6 +1400,9 @@ void MainWindow::open(const QString &path)
     m_path = QFileInfo(path).absoluteFilePath();
     m_shown.clear();
     m_editor->loadMarkdown(text, m_path);
+    m_toldMissing = false;
+    if (m_program.isEmpty() && relink(false))
+        m_editor->document()->setModified(false);       // (the file's own copy of a linked cell's text is only for those without the folder)
     if (!m_program.isEmpty()) {
         // Typed in, not read as Markdown: that would make spaces of the tabs a line starts with.
         m_editor->insertCell(code, m_program);
@@ -1904,7 +2051,11 @@ void MainWindow::loadLibraries()
             item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
             item->setToolTip(0, r.at(2).toString());
             item->setToolTip(1, r.at(2).toString());
+            static const QRegularExpression joins(QStringLiteral("[-_.]+"));
+            item->setData(0, Qt::UserRole, r.at(3).toString().replace(joins, "-").toLower());   // what pip calls it
+            item->setData(1, Qt::UserRole, r.at(1).toString());
         }
+        markOutdated();
         QTreeWidgetItem *builtin = group(tr("Comes with Python"));
         for (const QJsonValue &name : found.value("builtin").toArray())
             new QTreeWidgetItem(builtin, {name.toString()});
@@ -1919,6 +2070,131 @@ void MainWindow::loadLibraries()
             done();
     });
     p->start(python, {scriptPath("libraries_worker.py")});
+}
+
+// ---- libraries that are out of date ------------------------------------------------
+// When Jotter starts, pip is asked which libraries have something newer (the
+// ones it can update: see libraries_worker.py). Those are marked in the list;
+// right-click one to update it, or them all.
+
+void MainWindow::checkLibraries()
+{
+    if (m_libraryChecker)
+        return;
+    const QString python = m_editor->kernel()->python.isEmpty() ? defaultPython() : m_editor->kernel()->python;
+    auto *p = m_libraryChecker = new QProcess(this);
+    p->setProcessEnvironment(pythonEnvironment(python));
+    connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p] {
+        if (p != m_libraryChecker)
+            return;
+        m_libraryChecker = nullptr;
+        p->deleteLater();
+        const QJsonObject found = QJsonDocument::fromJson(p->readAllStandardOutput()).object();
+        if (found.contains("outdated"))
+            librariesOutdated(found.value("outdated").toObject());
+    });
+    connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && p == m_libraryChecker) {
+            m_libraryChecker = nullptr;
+            p->deleteLater();
+        }
+    });
+    QStringList args{scriptPath("libraries_worker.py"), "outdated"};
+    if (python == bundledPython())
+        args << "shipped";
+    p->start(python, args);
+}
+
+void MainWindow::librariesOutdated(const QJsonObject &newest)
+{
+    m_outdated.clear();
+    for (auto it = newest.begin(); it != newest.end(); ++it)
+        m_outdated.insert(it.key(), it.value().toString());
+    markOutdated();
+    if (!m_outdated.isEmpty())
+        statusBar()->showMessage(m_outdated.size() == 1 ? tr("1 library can be updated: right-click it in the Libraries list.")
+                                                        : tr("%1 libraries can be updated: right-click one marked in the Libraries list.").arg(m_outdated.size()),
+                                 12000);
+}
+
+void MainWindow::markOutdated()
+{
+    for (int g = 0; g < m_libraryList->topLevelItemCount(); ++g) {
+        QTreeWidgetItem *group = m_libraryList->topLevelItem(g);
+        for (int i = 0; i < group->childCount(); ++i) {
+            QTreeWidgetItem *item = group->child(i);
+            const QString package = item->data(0, Qt::UserRole).toString(), has = item->data(1, Qt::UserRole).toString();
+            if (package.isEmpty())
+                continue;
+            const QString newest = m_outdated.value(package);
+            item->setText(1, newest.isEmpty() ? has : has + QString::fromUtf8(" \xE2\x86\x92 ") + newest);
+            item->setForeground(1, newest.isEmpty() ? QBrush() : QBrush(m_editor->theme.accent));
+            item->setToolTip(1, newest.isEmpty() ? item->toolTip(0) : tr("%1 %2 is out: right-click to update.").arg(package, newest));
+        }
+    }
+}
+
+void MainWindow::libraryMenu(const QPoint &at)
+{
+    QMenu menu(this);
+    const QTreeWidgetItem *item = m_libraryList->itemAt(at);
+    const QString package = item ? item->data(0, Qt::UserRole).toString() : QString();
+    if (m_outdated.contains(package))
+        menu.addAction(tr("Update %1 to %2").arg(package, m_outdated.value(package)), this, [this, package] { updateLibraries({package}); })
+            ->setEnabled(!m_libraryUpdater);
+    if (!m_outdated.isEmpty()) {
+        QStringList all = m_outdated.keys();
+        all.sort();
+        menu.addAction(tr("Update All (%1)").arg(all.size()), this, [this, all] { updateLibraries(all); })->setEnabled(!m_libraryUpdater);
+        menu.addSeparator();
+    }
+    menu.addAction(tr("Look for Newer Libraries"), this, [this] {
+        statusBar()->showMessage(tr("Asking which libraries have something newer…"), 8000);
+        checkLibraries();
+    })->setEnabled(!m_libraryChecker);
+    menu.exec(m_libraryList->viewport()->mapToGlobal(at));
+}
+
+void MainWindow::updateLibraries(const QStringList &packages)
+{
+    if (m_libraryUpdater || packages.isEmpty())
+        return;
+    const QString python = m_editor->kernel()->python.isEmpty() ? defaultPython() : m_editor->kernel()->python;
+    const QString libs = librariesDir(python);      // (none on Windows: there the Python Jotter comes with is updated as it is)
+    QStringList args{"-m", "pip", "install", "--upgrade", "--disable-pip-version-check"};
+    if (!libs.isEmpty())
+        args << "--target" << libs;
+    auto *p = m_libraryUpdater = new QProcess(this);
+    p->setProcessEnvironment(pythonEnvironment(python));
+    p->setProcessChannelMode(QProcess::MergedChannels);
+    const QString names = packages.join(", ");
+    auto done = [this, p, packages, names, libs](bool ok) {
+        if (p != m_libraryUpdater)
+            return;
+        m_libraryUpdater = nullptr;
+        p->deleteLater();
+        if (ok) {
+            for (const QString &package : packages)
+                m_outdated.remove(package);
+            statusBar()->showMessage(tr("Updated %1. Cell > Restart Python to use what is new.").arg(names), 15000);
+            tidyLibraries(libs);
+            loadLibraries();
+            return;
+        }
+        QString why;
+        for (const QString &line : QString::fromUtf8(p->readAll()).split('\n', Qt::SkipEmptyParts))
+            why = line.trimmed();
+        statusBar()->showMessage(tr("Could not update %1: %2").arg(names, why.isEmpty() ? tr("pip did not start") : why), 20000);
+    };
+    connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [done](int code, QProcess::ExitStatus status) {
+        done(status == QProcess::NormalExit && code == 0);
+    });
+    connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            done(false);
+    });
+    statusBar()->showMessage(tr("Updating %1…").arg(names));
+    p->start(python, args + packages);
 }
 
 // Help > Check for Updates: ask where releases are published whether there is

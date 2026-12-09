@@ -382,6 +382,65 @@ QString bundledPython()
     return QFile::exists(path) ? path : QString();
 }
 
+// ---- R ---------------------------------------------------------------------------
+// The R that Jotter comes with, if it was packaged with one: a whole R in a
+// folder beside the program (R/ on Windows, ../R elsewhere).
+static QString bundledR()
+{
+#ifdef Q_OS_WIN
+    const QString path = QCoreApplication::applicationDirPath() + "/R/bin/Rscript.exe";
+#else
+    const QString path = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../R/bin/Rscript");
+#endif
+    return QFile::exists(path) ? path : QString();
+}
+
+// As with Python, the machine's own R wins: it has the user's packages.
+QString rProgram()
+{
+    static QString found, own;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        own = bundledR();
+        found = QStandardPaths::findExecutable("Rscript");
+        if (found.isEmpty())
+            found = own;
+    }
+    return found;
+}
+
+void rEnvironment(QProcessEnvironment &env)
+{
+    const QString own = bundledR();
+    if (own.isEmpty() || rProgram() != own)
+        return;         // the machine's R is set up as the machine has it
+    // Jotter's own R is wherever Jotter was put: it is told where that is, and
+    // given a folder of Jotter's to install packages into (its own cannot be written to).
+    const QString root = QFileInfo(own).absolutePath() + "/..";     // .../R
+#ifdef Q_OS_WIN
+    const QString home = QDir::cleanPath(root);
+#else
+    const QString home = QDir::cleanPath(root + "/lib/R");
+    env.insert("RHOME", home);          // (what Rscript goes by to find R)
+#endif
+    QString version;
+    QFile f(QDir::cleanPath(root) + "/VERSION");        // "4.6.2": written there when Jotter was packaged
+    if (f.open(QIODevice::ReadOnly))
+        version = QString::fromLatin1(f.readAll()).trimmed().section('.', 0, 1);
+    const QString libs = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/libraries/R" + version;
+    QDir().mkpath(libs);
+    env.insert("R_LIBS_USER", libs);
+    env.insert("JOTTER_R_LIBRARIES", libs);
+#if defined(Q_OS_LINUX)
+    // What R is linked against came along too, beside Jotter's own libraries.
+    const QString lib = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../lib");
+    const QString has = env.value("LD_LIBRARY_PATH");
+    env.insert("LD_LIBRARY_PATH", has.isEmpty() ? lib : lib + ":" + has);
+    env.insert("JOTTER_R_BINARIES", "https://packagemanager.posit.co/cran/__linux__/jammy/latest");
+#endif
+}
+
 QString defaultPython()
 {
     static QString found;
@@ -410,11 +469,141 @@ QString defaultPython()
     return found;
 }
 
+// ---- libraries installed from a cell ---------------------------------------------
+// `pip install` in a cell puts a library in a folder of Jotter's own, where the
+// Python of every cell looks first. The Python Jotter comes with cannot be
+// written to (an AppImage is read-only), and the machine's own is not Jotter's
+// to change, and often refuses to be. One folder for each version of Python:
+// what is built for one does not load in another.
+QString librariesDir(const QString &python)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(python)
+    return QString();
+#else
+    static QHash<QString, QString> found;
+    if (!found.contains(python)) {
+        QProcess probe;
+        probe.start(python, {"-c", "import sys; print('%d.%d' % sys.version_info[:2])"});
+        QString dir;
+        if (probe.waitForFinished(10000) && probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0) {
+            const QString version = QString::fromLatin1(probe.readAllStandardOutput()).trimmed();
+            static const QRegularExpression number(QStringLiteral(R"(^\d+\.\d+$)"));
+            if (number.match(version).hasMatch()) {
+                dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/libraries/python" + version;
+                QDir().mkpath(dir);
+            }
+        } else {
+            probe.kill();
+            probe.waitForFinished(500);
+        }
+        found.insert(python, dir);
+    }
+    return found.value(python);
+#endif
+}
+
+void tidyLibraries(const QString &dir)
+{
+    if (dir.isEmpty())
+        return;
+    static const QRegularExpression joins(QStringLiteral("[-_.]+"));
+    QHash<QString, QFileInfo> newest;
+    QVector<QFileInfo> all;
+    for (const QFileInfo &info : QDir(dir).entryInfoList({"*.dist-info"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString base = info.completeBaseName();       // name-version
+        const QString name = base.left(base.lastIndexOf('-')).replace(joins, "-").toLower();
+        all.append(info);
+        if (!newest.contains(name) || info.lastModified() > newest.value(name).lastModified())
+            newest.insert(name, info);
+    }
+    for (const QFileInfo &info : all) {
+        const QString base = info.completeBaseName();
+        const QString name = base.left(base.lastIndexOf('-')).replace(joins, "-").toLower();
+        if (newest.value(name).fileName() != info.fileName())
+            QDir(info.absoluteFilePath()).removeRecursively();
+    }
+}
+
+namespace {
+
+#ifndef Q_OS_WIN
+// What `pip` means in a cell: the pip of the Python the cells run in, installing
+// into Jotter's folder. Someone who says where to install, or is in a virtual
+// environment of their own, gets what they ask for.
+QString pipDir()
+{
+    static const char script[] =
+        "#!/bin/sh\n"
+        "# pip, in a Jotter cell (written by Jotter each time it starts: changes here are lost).\n"
+        "py=${JOTTER_PYTHON:-python3}\n"
+        "if [ \"$1\" = install ] && [ -n \"$JOTTER_LIBRARIES\" ] && [ -z \"$VIRTUAL_ENV\" ]; then\n"
+        "    own=\n"
+        "    for a in \"$@\"; do\n"
+        "        case $a in\n"
+        "            --target|--target=*|-t|--user|--prefix|--prefix=*|--root|--root=*|-e|--editable|--editable=*) own=1 ;;\n"
+        "        esac\n"
+        "    done\n"
+        "    if [ -z \"$own\" ]; then\n"
+        "        shift\n"
+        "        exec \"$py\" -m pip install --target \"$JOTTER_LIBRARIES\" \"$@\"\n"
+        "    fi\n"
+        "fi\n"
+        "exec \"$py\" -m pip \"$@\"\n";
+    static QString dir;
+    if (dir.isEmpty()) {
+        dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/libraries/bin";
+        QDir().mkpath(dir);
+        for (const char *name : {"pip", "pip3"}) {
+            QFile f(dir + "/" + name);
+            if (!f.open(QIODevice::ReadOnly) || f.readAll() != script) {
+                f.close();
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    f.write(script);
+            }
+            f.close();
+            f.setPermissions(f.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
+        }
+    }
+    return dir;
+}
+#endif
+
+// ...and what a process needs to find it all. shell: the process is not that
+// Python itself, and whatever `python3` it runs may be another.
+void withLibraries(QProcessEnvironment &env, const QString &python, bool shell)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(env)
+    Q_UNUSED(python)
+    Q_UNUSED(shell)
+#else
+    const QString libs = librariesDir(python);
+    if (libs.isEmpty())
+        return;
+    const QString exe = QFileInfo(python).isAbsolute() ? python : QStandardPaths::findExecutable(python);
+    env.insert("JOTTER_PYTHON", exe.isEmpty() ? python : exe);
+    env.insert("JOTTER_LIBRARIES", libs);
+    const QString bin = pipDir(), path = env.value("PATH");
+    if (!path.split(':').contains(bin))
+        env.insert("PATH", bin + ":" + path);
+    // A Python of another version must not be handed what was built for this one.
+    if (shell && QFileInfo(QStandardPaths::findExecutable("python3")).canonicalFilePath() != QFileInfo(exe).canonicalFilePath())
+        return;
+    const QString has = env.value("PYTHONPATH");
+    if (!has.split(':').contains(libs))
+        env.insert("PYTHONPATH", has.isEmpty() ? libs : libs + ":" + has);
+#endif
+}
+
+}  // namespace
+
 QProcessEnvironment pythonEnvironment(const QString &python)
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("PYTHONIOENCODING", "utf-8");
     env.insert("PYTHONUNBUFFERED", "1");
+    withLibraries(env, python, false);
     if (python == bundledPython()) {
         env.insert("PYTHONNOUSERSITE", "1");    // the shipped Python uses the packages shipped with it, nothing else
 #ifdef Q_OS_WIN
@@ -439,6 +628,7 @@ QProcessEnvironment Kernel::cellEnvironment(QProcessEnvironment env) const
         env.insert("PATH", dir + ";" + dir + "\\Scripts;" + env.value("PATH"));
     }
 #endif
+    withLibraries(env, python.isEmpty() ? defaultPython() : python, true);
     if (!askpassProgram.isEmpty()) {
         for (const char *name : {"SSH_ASKPASS", "GIT_ASKPASS", "SUDO_ASKPASS"})
             if (!env.contains(name) && !m_env.contains(name))
@@ -465,7 +655,8 @@ QString scriptPath(const QString &name)
 Kernel::~Kernel()
 {
     shutdown();
-    delete m_decoder;
+    delete m_python.decoder;
+    delete m_r.decoder;
 }
 
 bool Kernel::canRun(const QString &info)
@@ -475,6 +666,8 @@ bool Kernel::canRun(const QString &info)
         return true;
     if (name == "bash")
         return !bashProgram().isEmpty();
+    if (name == "r")
+        return !rProgram().isEmpty();
     const auto it = runners().constFind(name);
     if (it == runners().constEnd())
         return false;
@@ -489,11 +682,13 @@ void Kernel::setEnvironment(const QMap<QString, QString> &vars)
             unset.append(it.key());
     m_env = vars;
     s_bash = vars.value("BASH");
-    if (m_py && m_py->state() != QProcess::NotRunning) {       // a session that is already going learns of the change
-        QJsonObject set;
+    for (Session *s : {&m_python, &m_r}) {
+        if (!s->proc || s->proc->state() == QProcess::NotRunning)
+            continue;
+        QJsonObject set;        // a session that is already going learns of the change
         for (auto it = vars.constBegin(); it != vars.constEnd(); ++it)
             set.insert(it.key(), it.value());
-        send({{"op", "env"}, {"set", set}, {"unset", unset}});
+        send(s, {{"op", "env"}, {"set", set}, {"unset", unset}});
     }
 }
 
@@ -566,7 +761,7 @@ void Kernel::type(const QString &line)
 {
     if (m_pyWaiting) {
         m_pyWaiting = false;
-        send({{"op", "input"}, {"text", line}});
+        send(m_in, {{"op", "input"}, {"text", line}});
         return;
     }
     if (!canType())
@@ -592,7 +787,7 @@ void Kernel::endInput()
 {
     if (m_pyWaiting) {
         m_pyWaiting = false;
-        send({{"op", "input"}, {"eof", true}});
+        send(m_in, {{"op", "input"}, {"eof", true}});
         return;
     }
     if (!canType())
@@ -635,11 +830,16 @@ void Kernel::interrupt()
     if (m_once) {
         m_stopping = true;
         stopTree(m_once);
-    } else if (m_py && m_py->state() == QProcess::Running) {
+    } else if (m_in && m_in->proc && m_in->proc->state() == QProcess::Running) {
 #ifdef Q_OS_WIN
-        send({{"op", "interrupt"}});        // no signals there: the worker raises it in itself
+        if (m_in == &m_r) {                 // R cannot be told while it is busy: its session is ended
+            stopSession(&m_r);
+            m_job->add("Stopped. The R session was ended: the next R cell starts a new one.", Item::Error);
+            finish(false);
+        } else
+            send(m_in, {{"op", "interrupt"}});      // no signals there: the worker raises it in itself
 #else
-        ::kill(pid_t(m_py->processId()), SIGINT);
+        ::kill(pid_t(m_in->proc->processId()), SIGINT);
 #endif
     }
 }
@@ -648,7 +848,8 @@ void Kernel::restart()
 {
     qDeleteAll(m_queue);
     m_queue.clear();
-    stopPython();
+    stopSession(&m_python);
+    stopSession(&m_r);
     if (m_job && !m_once) {
         m_job->add("Kernel restarted.", Item::Error);
         finish(false);
@@ -662,7 +863,8 @@ void Kernel::shutdown()
     m_queue.clear();
     delete m_job;
     m_job = nullptr;
-    stopPython();
+    stopSession(&m_python);
+    stopSession(&m_r);
     if (m_once) {
         m_once->disconnect(this);
         stopTree(m_once);
@@ -691,17 +893,27 @@ void Kernel::pump()
 #endif
     const QString name = langName(m_job->info);
     if (isPython(name) || isSql(name))
-        runPython(m_job);
+        runSession(m_job, &m_python);
+    else if (name == "r" && !rProgram().isEmpty())
+        runSession(m_job, &m_r);
     else
         runOnce(m_job);
 }
 
-bool Kernel::evaluate(const QStringList &exprs, const QString &cwd, const QString &figdir,
+QString Kernel::sessionOf(const QString &info)
+{
+    const QString name = langName(info);
+    return isPython(name) || isSql(name) ? QStringLiteral("python") : name == "r" ? QStringLiteral("r") : QString();
+}
+
+bool Kernel::evaluate(const QString &session, const QStringList &exprs, const QString &cwd, const QString &figdir,
                       std::function<void(const QJsonArray &)> done)
 {
-    if (!m_py || m_py->state() != QProcess::Running || exprs.isEmpty())
+    const bool r = session == "r";
+    const Session &s = r ? m_r : m_python;
+    if (!s.proc || s.proc->state() != QProcess::Running || exprs.isEmpty())
         return false;
-    auto *job = new Job{"python", QString(), cwd, figdir, Done(), {}, QString()};
+    auto *job = new Job{r ? "r" : "python", QString(), cwd, figdir, Done(), {}, QString()};
     job->exprs = exprs;
     job->values = std::move(done);
     m_queue.enqueue(job);
@@ -713,12 +925,13 @@ void Kernel::finish(bool ok)
 {
     Job *job = m_job;
     m_job = nullptr;
+    m_in = nullptr;
     m_pyWaiting = false;
     if (!job)
         return;
     if (!job->tmp.isEmpty())
         QDir(job->tmp).removeRecursively();
-    setState(m_py ? "idle" : "off");
+    setState(m_python.proc || m_r.proc ? "idle" : "off");
     if (job->values)
         job->values(job->got);
     else if (job->done)
@@ -727,122 +940,131 @@ void Kernel::finish(bool ok)
     pump();
 }
 
-// ---- Python kernel ----------------------------------------------------------
+// ---- the sessions: Python, and R ------------------------------------------------
+// Each is a process that stays, so that what one cell makes the next one has.
+// They speak the same way with Jotter (kernel_worker.py, kernel_worker.R).
 
-void Kernel::runPython(Job *job)
+void Kernel::runSession(Job *job, Session *s)
 {
-    if (!m_py || m_py->state() == QProcess::NotRunning) {
-        delete m_py;
+    const bool r = s == &m_r;
+    m_in = s;
+    if (!s->proc || s->proc->state() == QProcess::NotRunning) {
+        delete s->proc;
         auto *py = new GroupProcess(this);
-        m_py = py;
-        m_py->setProcessChannelMode(QProcess::MergedChannels);
-        const QString exe = python.isEmpty() ? defaultPython() : python;
-        QProcessEnvironment env = cellEnvironment(pythonEnvironment(exe));
+        s->proc = py;
+        s->proc->setProcessChannelMode(QProcess::MergedChannels);
+        const QString exe = r ? rProgram() : python.isEmpty() ? defaultPython() : python;
+        QProcessEnvironment env = cellEnvironment(r ? QProcessEnvironment::systemEnvironment() : pythonEnvironment(exe));
+        if (r)
+            rEnvironment(env);
         env.insert("JOTTER_KERNEL_TOKEN", QString::fromLatin1(m_token));
-        m_py->setProcessEnvironment(env);
-        m_py->setWorkingDirectory(job->cwd);
-        connect(m_py, &QProcess::readyReadStandardOutput, this, &Kernel::readPython);
-        connect(m_py, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this](int code, QProcess::ExitStatus) {
-            m_py->deleteLater();
-            m_py = nullptr;
-            if (m_job && !m_once) {
-                m_job->add(QString("The Python kernel stopped (exit code %1). It will restart on the next run.").arg(code), Item::Error);
+        s->proc->setProcessEnvironment(env);
+        s->proc->setWorkingDirectory(job->cwd);
+        connect(s->proc, &QProcess::readyReadStandardOutput, this, [this, s] { readSession(s); });
+        connect(s->proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, s, r](int code, QProcess::ExitStatus) {
+            s->proc->deleteLater();
+            s->proc = nullptr;
+            if (m_job && m_in == s) {
+                m_job->add(QString("The %1 kernel stopped (exit code %2). It will restart on the next run.").arg(r ? "R" : "Python").arg(code), Item::Error);
                 finish(false);
-            } else {
-                setState("off");
+            } else if (!m_job) {
+                setState(m_python.proc || m_r.proc ? "idle" : "off");
             }
         });
-        connect(m_py, &QProcess::errorOccurred, this, [this, exe](QProcess::ProcessError err) {
+        connect(s->proc, &QProcess::errorOccurred, this, [this, s, r, exe](QProcess::ProcessError err) {
             if (err != QProcess::FailedToStart)
                 return;
-            m_py->deleteLater();
-            m_py = nullptr;
-            if (m_job) {
-                m_job->add(QString("Could not start Python (%1).").arg(exe), Item::Error);
+            s->proc->deleteLater();
+            s->proc = nullptr;
+            if (m_job && m_in == s) {
+                m_job->add(QString("Could not start %1 (%2).").arg(r ? "R" : "Python", exe), Item::Error);
                 finish(false);
             }
         });
-        m_pyCwd = job->cwd;
-        m_buf.clear();
-        delete m_decoder;
-        m_decoder = QTextCodec::codecForName("UTF-8")->makeDecoder();
-        m_py->start(exe, {"-u", scriptPath("kernel_worker.py")});
+        s->cwd = job->cwd;
+        s->buf.clear();
+        delete s->decoder;
+        s->decoder = QTextCodec::codecForName("UTF-8")->makeDecoder();
+        if (r)
+            s->proc->start(exe, {scriptPath("kernel_worker.R")});
+        else
+            s->proc->start(exe, {"-u", scriptPath("kernel_worker.py")});
         py->adopt();
-    } else if (job->cwd != m_pyCwd) {
-        m_pyCwd = job->cwd;
-        send({{"op", "chdir"}, {"path", job->cwd}});
+    } else if (job->cwd != s->cwd) {
+        s->cwd = job->cwd;
+        send(s, {{"op", "chdir"}, {"path", job->cwd}});
     }
     if (!job->exprs.isEmpty()) {
-        send({{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}, {"figdir", job->figdir}});
+        send(s, {{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}, {"figdir", job->figdir}});
         return;
     }
     QJsonObject request{{"op", "exec"}, {"id", ++m_seq}, {"code", job->code}, {"figdir", job->figdir}};
     if (isSql(langName(job->info)))
         request.insert("lang", "sql");
-    send(request);
+    send(s, request);
 }
 
-void Kernel::send(const QJsonObject &msg)
+void Kernel::send(Session *s, const QJsonObject &msg)
 {
-    if (m_py)
-        m_py->write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + "\n");
+    if (s && s->proc)
+        s->proc->write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + "\n");
 }
 
-void Kernel::stopPython()
+void Kernel::stopSession(Session *s)
 {
-    if (!m_py)
+    if (!s->proc)
         return;
-    QProcess *p = m_py;
-    m_py = nullptr;
+    QProcess *p = s->proc;
+    s->proc = nullptr;
     p->disconnect(this);
     stopTree(p);        // with whatever its `!` lines started
     p->waitForFinished(1000);
     delete p;
 }
 
-void Kernel::readPython()
+void Kernel::readSession(Session *s)
 {
     // Everything the cell prints arrives verbatim; control records are
     // \x1e<token>{json}\n and may start anywhere, even mid-line. The token is
     // this session's own, so a \x1e that a cell prints is text like any other.
-    if (!m_py)
+    if (!s->proc)
         return;
-    m_buf += m_py->readAllStandardOutput();
-    auto text = [this](const QByteArray &bytes) {
-        if (m_job) {
-            m_job->add(m_decoder->toUnicode(bytes));
+    s->buf += s->proc->readAllStandardOutput();
+    auto text = [this, s](const QByteArray &bytes) {
+        if (m_job && m_in == s) {
+            m_job->add(s->decoder->toUnicode(bytes));
             emit printed();
         }
     };
     const QByteArray lead = kMark + m_token;
     int from = 0;           // where to look for the next mark: what is before it is the cell's
-    while (from < m_buf.size()) {
-        const int mark = m_buf.indexOf(kMark, from);
+    while (from < s->buf.size()) {
+        const int mark = s->buf.indexOf(kMark, from);
         if (mark < 0) {
-            text(m_buf);
-            m_buf.clear();
+            text(s->buf);
+            s->buf.clear();
             return;
         }
-        const QByteArray seen = m_buf.mid(mark, lead.size());
+        const QByteArray seen = s->buf.mid(mark, lead.size());
         if (!lead.startsWith(seen)) {       // not ours: the cell printed it
             from = mark + 1;
             continue;
         }
         if (mark > 0) {
-            text(m_buf.left(mark));
-            m_buf.remove(0, mark);
+            text(s->buf.left(mark));
+            s->buf.remove(0, mark);
         }
         from = 0;
         if (seen.size() < lead.size())
             return;         // perhaps a record: the rest of its start has not come yet
-        const int end = m_buf.indexOf('\n');
+        const int end = s->buf.indexOf('\n');
         if (end < 0)
             return;         // control record not complete yet
-        const QByteArray record = m_buf.mid(lead.size(), end - lead.size());
-        m_buf.remove(0, end + 1);
+        const QByteArray record = s->buf.mid(lead.size(), end - lead.size());
+        s->buf.remove(0, end + 1);
         const QJsonObject msg = QJsonDocument::fromJson(record).object();
         const QString type = msg.value("type").toString();
-        if (!m_job) {
+        if (!m_job || m_in != s) {
             continue;
         } else if (type == "image") {
             m_job->items.append(Item{Item::Image, msg.value("name").toString()});
@@ -857,13 +1079,13 @@ void Kernel::readPython()
             emit waiting();
         } else if (type == "done" && msg.value("id").toInt() == m_seq) {
             finish(msg.value("ok").toBool());
-            if (!m_py)
+            if (!s->proc)
                 return;
         }
     }
-    if (!m_buf.isEmpty()) {     // all of it the cell's (any \x1e in it was not a record)
-        text(m_buf);
-        m_buf.clear();
+    if (!s->buf.isEmpty()) {     // all of it the cell's (any \x1e in it was not a record)
+        text(s->buf);
+        s->buf.clear();
     }
 }
 

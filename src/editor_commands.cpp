@@ -5,6 +5,7 @@
 #include "mathtex.h"
 #include "render.h"
 
+#include <memory>
 #include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
@@ -942,16 +943,52 @@ QVector<int> Editor::valuePositions(QStringList *exprs) const
     return at;
 }
 
-// Work every live value out again, in the document's Python session. With no
-// session running there is nothing new to know: they stay as they are.
+// Work every live value out again. A document can have a Python session and
+// an R one, each with names of its own: a live value is worked out in the
+// session of the Python or R cell last above it (of the first one below, where
+// none is above; in Python's, in a document with neither). A session that is
+// not running has nothing new to say: what would be its values stay as they are.
 void Editor::refreshValues()
 {
     QStringList exprs;
-    valuePositions(&exprs);
+    const QVector<int> at = valuePositions(&exprs);
     if (exprs.isEmpty())
         return;
-    const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
-    m_kernel->evaluate(exprs, cwd, m_store.writeDir(), [this, exprs](const QJsonArray &values) { applyValues(exprs, values); });
+    QVector<QPair<int, bool>> cells;        // where each Python or R cell starts, and whether it is R
+    for (const QTextBlock &head : cellHeads(document())) {
+        QString info, code;
+        cellSource(head, &info, &code);
+        const QString session = Kernel::sessionOf(info);
+        if (!session.isEmpty())
+            cells.append({head.position(), session == "r"});
+    }
+    QStringList python, r;
+    QVector<int> pythonAt, rAt;             // which of the values each of them is
+    for (int i = 0; i < at.size(); ++i) {
+        bool inR = !cells.isEmpty() && cells.first().second;
+        for (const auto &cell : cells) {
+            if (cell.first > at[i])
+                break;
+            inR = cell.second;
+        }
+        (inR ? r : python).append(exprs[i]);
+        (inR ? rAt : pythonAt).append(i);
+    }
+    const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir(), figdir = m_store.writeDir();
+    auto all = std::make_shared<QJsonArray>();
+    for (int i = 0; i < exprs.size(); ++i)
+        all->append(QJsonValue());          // (none: that value stays as it is)
+    auto place = [all](const QVector<int> &which, const QJsonArray &values) {
+        for (int k = 0; k < which.size() && k < values.size(); ++k)
+            all->replace(which[k], values[k]);
+    };
+    auto done = [this, exprs, all] { applyValues(exprs, *all); };
+    auto thenR = [this, r, rAt, cwd, figdir, place, done] {
+        if (!m_kernel->evaluate("r", r, cwd, figdir, [rAt, place, done](const QJsonArray &values) { place(rAt, values); done(); }))
+            done();
+    };
+    if (!m_kernel->evaluate("python", python, cwd, figdir, [pythonAt, place, thenR](const QJsonArray &values) { place(pythonAt, values); thenR(); }))
+        thenR();
 }
 
 void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
@@ -965,6 +1002,8 @@ void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
     const int steps = doc->availableUndoSteps();
     bool open = false;
     for (int i = 0; i < at.size(); ++i) {
+        if (!values[i].isObject())
+            continue;       // its session is not running: it stays as it is
         const QTextCharFormat was = formatAt(at[i]);
         const QJsonObject v = values[i].toObject();
         QTextCharFormat f = was;
@@ -1507,6 +1546,78 @@ void Editor::setCellLanguage(const QTextBlock &head, const QString &lang)
     viewport()->update();
 }
 
+int Editor::relink(const Fetch &fetch, bool quiet, const QTextBlock &only)
+{
+    if (cellBusy())
+        return 0;
+    QTextDocument *doc = document();
+    QVector<int> heads;         // from the last one up: what is above a change stays where it is
+    if (only.isValid())
+        heads.append(only.position());
+    else {
+        for (const QTextBlock &head : cellHeads(doc))
+            heads.prepend(head.position());
+    }
+    QTextCursor c(doc);
+    const int steps = doc->availableUndoSteps();
+    int changed = 0;
+    QVector<QTextCursor> touched;       // (cursors: they stay with their cells as the ones above them change)
+    for (int pos : heads) {
+        const QTextBlock head = doc->findBlock(pos);
+        QString info, code, newInfo, newCode;
+        cellSource(head, &info, &code);
+        newInfo = info;
+        newCode = code;
+        if (!fetch(info, code, &newInfo, &newCode) || (newInfo == info && newCode == code))
+            continue;
+        if (!changed++)
+            c.beginEditBlock();
+        if (kindOf(head) == Fold) {
+            QTextCharFormat f;
+            if (objectFormat(head, ObjFold, &f)) {
+                f.setProperty(PLang, newInfo);
+                f.setProperty(PCode, newCode);
+                c.setPosition(pos);
+                c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                c.setCharFormat(f);
+            }
+            continue;
+        }
+        if (newCode != code) {
+            const QTextBlock tail = cellTail(head);
+            c.setPosition(pos);
+            c.setPosition(tail.position() + tail.length() - 1, QTextCursor::KeepAnchor);
+            c.insertText(newCode);
+        }
+        if (newInfo != info) {
+            QVector<QTextBlock> blocks;     // collected first: the fence line is part of what makes them one cell
+            const QTextBlock first = doc->findBlock(pos);
+            const int last = cellTail(first).blockNumber();
+            for (QTextBlock b = first; b.isValid() && b.blockNumber() <= last; b = b.next())
+                blocks.append(b);
+            for (const QTextBlock &b : blocks) {
+                QTextBlockFormat f = b.blockFormat();
+                f.setProperty(PLang, newInfo);
+                c.setPosition(b.position());
+                c.setBlockFormat(f);
+            }
+        }
+        QTextCursor at(doc);
+        at.setPosition(pos);
+        touched.append(at);
+    }
+    if (changed) {
+        c.endEditBlock();
+        if (quiet)
+            noteRunEdit(steps);
+        // Only now: highlighting inside the edit would keep the page from hearing what changed, and so from spacing it.
+        for (const QTextCursor &at : touched)
+            m_renderer->rehighlightRun(at.block());
+        viewport()->update();
+    }
+    return changed;
+}
+
 void Editor::languageMenu(const QTextBlock &head, const QPoint &globalPos)
 {
     QMenu menu(this);
@@ -1518,7 +1629,7 @@ void Editor::languageMenu(const QTextBlock &head, const QPoint &globalPos)
         if (h.isValid())
             setCellLanguage(h, lang);
     };
-    QStringList langs = {"python", "bash", "javascript", "c", "cpp", "lean", "dot", "json", "yaml", "html", "sql"};
+    QStringList langs = {"python", "r", "bash", "javascript", "c", "cpp", "lean", "dot", "json", "yaml", "html", "sql"};
 #ifdef Q_OS_WIN
     if (!Kernel::canRun("bash"))        // (there only with Git, or where BASH in the environment variables says)
         langs.removeAll("bash");

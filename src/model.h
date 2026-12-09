@@ -58,6 +58,9 @@ Q_DECLARE_OPERATORS_FOR_FLAGS(Styles)
 Kind kindOf(const QTextBlock &block);
 QString langOf(const QTextBlock &block);
 QString langName(const QString &info);          // 'python title="x"' / '{.python}' -> "python"
+QString infoValue(const QString &info, const QString &name);     // 'python title="x"', "title" -> "x" ("": it has none)
+QString withInfoValue(const QString &info, const QString &name, const QString &value);  // ...set, or taken out for ""
+QString cellLabel(const QString &info);         // what a cell's tag says: its language, and the file it is from if it is linked
 QTextTable *tableOf(const QTextBlock &block);
 QVector<QTextFragment> fragments(const QTextBlock &block);
 bool objectFormat(const QTextBlock &block, int objectType, QTextCharFormat *out = nullptr);

@@ -1,6 +1,7 @@
 <RCC>
   <qresource prefix="/">
     <file>kernel_worker.py</file>
+    <file>kernel_worker.R</file>
     <file>jotter.svg</file>
     <file>export.css</file>
     <file>libraries_worker.py</file>
