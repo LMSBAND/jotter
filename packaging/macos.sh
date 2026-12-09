@@ -207,6 +207,14 @@ if [ -n "$MACOS_SIGN_IDENTITY" ]; then
 </dict>
 </plist>
 PLIST
+    # Links that lead nowhere (R has some, to where its installer would have put
+    # it) cannot be sealed into a signature: they go.
+    find "$C" -type l | while read -r link; do
+        if [ ! -e "$link" ]; then
+            echo "A link to nowhere, removed: $link -> $(readlink "$link")"
+            rm "$link"
+        fi
+    done
     # Every program and library in it (the app's own programs last, with the
     # app), then the frameworks, then the app: inside out, as codesign wants.
     find "$C" -type f | while read -r f; do
