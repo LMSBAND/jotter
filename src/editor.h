@@ -236,6 +236,12 @@ private:
     QVector<Tracked> m_boards;                      // the storyboard's frames as of the last edit, in document order
     QSet<int> m_boardJoins;                         // undo depths where an edit is done but its frames are not yet put right
     int m_undoDepth = 0;                            // how many steps could be undone after the last change
+    // What running put in (a cell's output, the live values worked out after)
+    // is not something typed: Undo and Redo go through it without moving the
+    // cursor or the page. Each such step: the undo depth after it -> before it.
+    QHash<int, int> m_runEdits;
+    void noteRunEdit(int before);                   // the step just ended was a run's (begun at `before`)
+    bool runEditNext(bool undo) const;              // the next step Undo (or Redo) would take is a run's
     // A cell that is waiting to run, or running: where its first line starts
     // and ends. Editing moves both along; a cell taken out by ordinary editing
     // leaves them together, or not at the start of a cell, and so is not

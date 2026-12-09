@@ -398,6 +398,7 @@ void Editor::loadMarkdown(const QString &text, const QString &path, bool importI
     m_dirtyFrom = m_dirtyTo = -1;
     m_objects.clear();
     m_boardJoins.clear();
+    m_runEdits.clear();
     m_boards.clear();       // (they pointed into the document that was here before)
     syncBoards();
     emit boardsChanged();
@@ -494,6 +495,12 @@ void Editor::onContentsChange(int pos, int, int added)
             else
                 ++it;
         }
+        for (auto it = m_runEdits.begin(); it != m_runEdits.end();) {
+            if (it.key() > m_undoDepth)
+                it = m_runEdits.erase(it);
+            else
+                ++it;
+        }
     }
     if (m_normalizing)
         return;
@@ -556,20 +563,64 @@ void Editor::normalizeRange(const QTextBlock &first, const QTextBlock &last, boo
 // Qt may keep our spacing fix-up as a separate undo step from the edit that
 // caused it. One press of Undo should never stop half-way, so keep stepping
 // until the document is consistent again.
+void Editor::noteRunEdit(int before)
+{
+    const int after = document()->availableUndoSteps();
+    if (after == before)
+        return;         // joined to a step already noted (or nothing to undo)
+    m_runEdits.insert(after, m_runEdits.contains(before) ? m_runEdits.take(before) : before);
+}
+
+bool Editor::runEditNext(bool undo) const
+{
+    const int depth = document()->availableUndoSteps();
+    if (undo)
+        return m_runEdits.contains(depth);
+    for (auto it = m_runEdits.begin(); it != m_runEdits.end(); ++it)
+        if (it.value() == depth)
+            return true;
+    return false;
+}
+
 void Editor::replay(bool undo, bool held)
 {
     QTextDocument *doc = document();
-    if (undo ? !doc->isUndoAvailable() : !doc->isRedoAvailable()) {
+    auto available = [&] { return undo ? doc->isUndoAvailable() : doc->isRedoAvailable(); };
+    // A run's own steps, gone through quietly: the document's undo, not the
+    // editor's, leaves the cursor (and so the page) where it is.
+    auto quietly = [&] {
+        bool any = false;
+        while (available() && runEditNext(undo)) {
+            m_dirtyFrom = m_dirtyTo = -1;
+            if (undo)
+                doc->undo();
+            else
+                doc->redo();
+            any = true;
+        }
+        m_dirtyFrom = m_dirtyTo = -1;
+        return any;
+    };
+    m_replaying = true;
+    const bool skipped = undo && quietly();     // Undo: what the last run put in goes first
+    m_replaying = false;
+    if (!available()) {
         // Further back (or on) than this there are only the document's saves. A key
         // that is being held down stops here: going on takes pressing it again.
-        if (!held)
+        if (skipped) {
+            syncBoards();
+            viewport()->update();
+        } else if (!held) {
             emit pastEdits(undo);
+        }
         return;
     }
     const QTextCursor before = textCursor();
     bool refaced = false;
     m_replaying = true;
-    for (int i = 0; i < 8 && (undo ? doc->isUndoAvailable() : doc->isRedoAvailable()); ++i) {
+    for (int i = 0; i < 8 && available(); ++i) {
+        if (i > 0 && runEditNext(undo))
+            break;              // what is next was a run's, not part of this edit
         m_dirtyFrom = m_dirtyTo = -1;
         if (undo)
             QTextEdit::undo();
@@ -585,6 +636,8 @@ void Editor::replay(bool undo, bool held)
         if (!needsNormalize(doc, first, last, theme.layoutEm(), theme.leading))
             break;
     }
+    if (!undo)
+        quietly();          // Redo: and what running it put in after
     m_dirtyFrom = m_dirtyTo = -1;
     m_replaying = false;
     syncBoards();           // the frames are the ones the document has now

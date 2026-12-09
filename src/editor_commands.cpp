@@ -962,6 +962,7 @@ void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
         return;         // the text changed while they were worked out: they will be again
     QTextDocument *doc = document();
     QTextCursor c(doc);
+    const int steps = doc->availableUndoSteps();
     bool open = false;
     for (int i = 0; i < at.size(); ++i) {
         const QTextCharFormat was = formatAt(at[i]);
@@ -982,7 +983,8 @@ void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
             continue;
         if (!open) {
             // part of the run that changed them, if nothing else was edited since
-            if (m_runSteps >= 0 && doc->availableUndoSteps() == m_runSteps)
+            // (and the run did change something: else that step is the last edit typed)
+            if (m_runSteps >= 0 && doc->availableUndoSteps() == m_runSteps && m_runEdits.contains(m_runSteps))
                 c.joinPreviousEditBlock();
             else
                 c.beginEditBlock();
@@ -992,8 +994,10 @@ void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
         c.setPosition(at[i] + 1, QTextCursor::KeepAnchor);
         c.setCharFormat(f);
     }
-    if (open)
+    if (open) {
         c.endEditBlock();
+        noteRunEdit(steps);
+    }
     m_runSteps = -1;
 }
 
@@ -1087,7 +1091,8 @@ void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &ite
 
     const int at = keep == 0 ? tailEnd : have[keep - 1].position() + have[keep - 1].length() - 1;
     QTextCursor c(doc);
-    if (m_liveSteps >= 0 && doc->availableUndoSteps() == m_liveSteps)
+    const int steps = doc->availableUndoSteps();
+    if (m_liveSteps >= 0 && steps == m_liveSteps)
         c.joinPreviousEditBlock();
     else
         c.beginEditBlock();
@@ -1113,6 +1118,7 @@ void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &ite
         }
     }
     c.endEditBlock();
+    noteRunEdit(steps);
     m_liveSteps = live ? doc->availableUndoSteps() : -1;
 
     // Output arriving must not move the cursor someone is typing with...

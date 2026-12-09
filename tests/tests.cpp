@@ -1248,6 +1248,37 @@ static void test_live_values()
         return !end.charFormat().stringProperty(PFail).isEmpty();
     }));
     CHECK(t.md().contains("<span data-expr=\"n\">43</span>"));
+
+    // A cell edited and run, then Undo from somewhere else: what the run put in
+    // (its output, the live values up the page) goes with the edit, quietly. The
+    // cursor goes to the edit, not to a live value at the top.
+    Typist u;
+    const QString page = "We saw <span data-expr=\"birds\">3</span> birds.\n\nSome text.\n\n"
+                         "```python\nbirds = 3\nprint(birds)\n```\n\n```output\n3\n```\n\nNotes here.\n";
+    u.ed.loadMarkdown(page);
+    auto blockOf = [&](const QString &text) {
+        for (QTextBlock b = u.ed.document()->firstBlock(); b.isValid(); b = b.next())
+            if (b.text() == text)
+                return b;
+        return QTextBlock();
+    };
+    QTextCursor line(blockOf("birds = 3"));
+    line.movePosition(QTextCursor::EndOfBlock);
+    u.ed.setTextCursor(line);
+    u.type("0");
+    u.ed.runCell(false);
+    CHECK(until([&] { return u.md().contains("<span data-expr=\"birds\">30</span>") && u.md().contains("```output\n30\n```"); }));
+    QTextCursor away(blockOf("Notes here."));
+    away.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 3);
+    u.ed.setTextCursor(away);                                   // clicked out, below the cell
+    u.ed.undoStep();
+    CHECK_EQ(u.md(), page);                                     // the edit, the output and the value, in one press
+    CHECK_EQ(u.ed.textCursor().block().text(), QString("birds = 3"));
+    u.ed.redoStep();                                            // and back, all of it
+    CHECK(u.md().contains("<span data-expr=\"birds\">30</span>") && u.md().contains("birds = 30\n") && u.md().contains("```output\n30\n```"));
+    CHECK_EQ(u.ed.textCursor().block().text(), QString("birds = 30"));
+    u.ed.undoStep();
+    CHECK_EQ(u.md(), page);
 }
 
 // Insert > Meme: the words drawn on the picture, or above it.
