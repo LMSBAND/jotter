@@ -968,6 +968,63 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
         return out;             // in the middle of a name
     catalog();
     QSet<QString> seen;
+    // The variables of Cell > Environment Variables, as the cell's language
+    // reads them: after what already says it is one ($, ${, $env:, %, or a
+    // quote in Python), the name; otherwise the whole of it ($NAME,
+    // os.environ["NAME"], ...).
+    const QStringList vars = m_kernel ? m_kernel->environmentNames() : QStringList();
+    if (!vars.isEmpty()) {
+        int from = col;
+        while (from > 0 && nameChar(text[from - 1]))
+            --from;
+        const QString typed = text.mid(from, col - from);
+        const QString before = text.left(from);
+        const QString lang = langName(langOf(cellHead(block)));
+        const bool python = lang == "python" || lang == "python3" || lang == "py" || lang == "ipython";
+        const bool shell = lang == "bash" || lang == "sh" || lang == "zsh" || lang == "shell" || lang == "console";
+        const bool power = lang == "powershell" || lang == "pwsh" || lang == "ps1";
+        const bool cmd = lang == "cmd" || lang == "bat" || lang == "batch";
+        QString prefix, suffix;
+        bool marked = false;
+        if (shell) {
+            marked = before.endsWith('$') || before.endsWith("${");
+            prefix = "$";
+        } else if (power) {
+            marked = before.endsWith("$env:", Qt::CaseInsensitive);
+            if (!marked && before.endsWith('$'))
+                prefix = "env:";       // $AP... : $env:API_KEY
+            else
+                prefix = "$env:";
+            marked = marked || before.endsWith('$');
+        } else if (cmd) {
+            marked = before.endsWith('%');
+            prefix = "%";
+            suffix = "%";
+        } else if (python) {
+            marked = before.endsWith('"') || before.endsWith('\'');
+            prefix = "os.environ[\"";
+            suffix = "\"]";
+        }
+        if (typed.size() >= (marked ? 1 : 2)) {
+            for (const QString &name : vars) {
+                if (name.size() <= typed.size() && !(power && marked && !before.endsWith("$env:", Qt::CaseInsensitive)))
+                    continue;
+                if (!name.startsWith(typed, Qt::CaseInsensitive))
+                    continue;
+                QString offer = name;
+                if (power && marked && !before.endsWith("$env:", Qt::CaseInsensitive))
+                    offer = prefix + name;
+                else if (!marked)
+                    offer = prefix + name + suffix;
+                else if (cmd)
+                    offer = name + suffix;
+                if (!seen.contains(offer)) {
+                    seen.insert(offer);
+                    out.append({offer, int(typed.size())});
+                }
+            }
+        }
+    }
     // the whole line so far, as the start of a line or command the document has
     int lead = 0;
     while (lead < col && text[lead].isSpace())

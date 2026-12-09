@@ -1195,6 +1195,45 @@ static void test_editor_cells()
         CHECK(d.tidy());
     }
 
+    // ...and the names of Cell > Environment Variables, as each language reads them
+    {
+        Typist d;
+        d.ed.kernel()->setEnvironment({{"API_KEY", "x"}, {"APP_HOME", "y"}});
+        d.ed.loadMarkdown("```bash\necho\n```\n\n```python\nx = 1\n```\n\n```cmd\necho\n```\n\n```powershell\necho\n```\n");
+        auto at = [&](const QString &line, int n) {      // the end of the n-th block with that text
+            int seen = 0;
+            for (QTextBlock b = d.ed.document()->firstBlock(); b.isValid(); b = b.next())
+                if (b.text() == line && seen++ == n) {
+                    QTextCursor c(b);
+                    c.movePosition(QTextCursor::EndOfBlock);
+                    d.ed.setTextCursor(c);
+                    return;
+                }
+        };
+        auto offered = [&](const QString &typed) {
+            d.type(typed);
+            const QString out = d.ed.completions().join("|");
+            if (QWidget *list = QApplication::activePopupWidget())
+                QTest::keyClick(list, Qt::Key_Escape);
+            return out;
+        };
+        at("echo", 0);
+        CHECK_EQ(offered(" $AP"), QString("API_KEY|APP_HOME"));
+        CHECK_EQ(offered(" ap"), QString("$API_KEY|$APP_HOME"));
+        CHECK_EQ(offered(" $AP_"), QString());
+        at("x = 1", 0);
+        CHECK_EQ(offered(" + API"), QString("os.environ[\"API_KEY\"]"));
+        CHECK_EQ(offered(" + os.getenv(\"APP"), QString("APP_HOME"));
+        at("echo", 0);                                   // (the bash one says more now: this is cmd's)
+        CHECK_EQ(offered(" %API"), QString("API_KEY%"));
+        at("echo", 0);
+        CHECK_EQ(offered(" $env:API"), QString("API_KEY"));
+        d.type(" $API");
+        CHECK_EQ(d.ed.completions().join("|"), QString("env:API_KEY"));
+        QTest::keyClick(&d.ed, Qt::Key_Tab);                // taken: $env:API_KEY
+        CHECK(d.md().contains("echo $env:API $env:API_KEY\n"));
+    }
+
     // undo walks back through consistent states only, and redo returns
     const QString full = t.md();
     int steps = 0;

@@ -150,6 +150,9 @@ variables in it as well: Jotter then asks for that password once in each
 window, when a cell is first run or the variables are opened, and a copy of the
 file is of no use to anyone without it. Nothing gets them back if the password
 is forgotten.
+A cell reads them as its language does: `$NAME` in bash, `os.environ["NAME"]`
+in Python, `%NAME%` in cmd, `$env:NAME` in PowerShell. Typing the start of a
+name in a cell offers to finish it that way.
 `BASH` there names the bash that `bash` cells run with
 (`BASH=C:\Tools\Git\bin\bash.exe`). Without it Jotter uses the one on the
 PATH; on Windows, the one Git for Windows installs.

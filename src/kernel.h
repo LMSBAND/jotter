@@ -48,6 +48,7 @@ public:
     // They are the user's own (passwords, the database to use): kept in
     // Jotter's settings, never in a document.
     void setEnvironment(const QMap<QString, QString> &vars);
+    QStringList environmentNames() const { return m_env.keys(); }     // (for completing them in cells)
     static QMap<QString, QString> parseEnvironment(const QString &text);    // "NAME=value" lines
 
     // A cell has nobody at its keyboard, so a tool that stops for a password
