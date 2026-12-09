@@ -107,7 +107,7 @@ A word processor with runnable code cells. Nothing else needs installing: Python
 
 **Windows 10/11:** `Jotter-Setup-x86_64.exe`. It is not signed, so Windows asks first: "More info", then "Run anyway".
 
-**Mac (Apple silicon, macOS 15 or newer):** `Jotter-arm64.dmg`. Open it and drag Jotter to Applications. It is not signed with an Apple developer certificate, so the first start is refused: System Settings > Privacy & Security > "Open Anyway".
+**Mac (Apple silicon, macOS 15 or newer):** `Jotter-arm64.dmg`. Open it and drag Jotter to Applications. It is signed and notarized by Apple.
 
 **Linux:** `Jotter-x86_64.AppImage` (`chmod +x`, then run it), or `Jotter-x86_64.tar.gz` (unpack, run `Jotter/AppRun`).
 
