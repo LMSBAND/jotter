@@ -11,7 +11,9 @@
 
 #include <QJsonArray>
 #include <QMap>
+#include <QJsonObject>
 #include <QObject>
+#include <memory>
 #include <QProcess>
 #include <QQueue>
 #include <QTimer>
@@ -94,7 +96,9 @@ public:
     // (session: "python" or "r"), for the live values in the text: done() gets
     // {"ok": bool, "text": "..."} for each, in order. Queued like a cell. False
     // (and nothing done) if that session is not running: nothing has been
-    // worked out there, so there is nothing new.
+    // worked out there, so there is nothing new. The expressions may use what
+    // the other session has, too (numbers, text, lists, tables), where this one
+    // has nothing by that name: `total_r - total_py` works in either.
     bool evaluate(const QString &session, const QStringList &exprs, const QString &cwd, const QString &figdir,
                   std::function<void(const QJsonArray &)> done);
     static QString sessionOf(const QString &info);  // the session a cell runs in: "python" (SQL cells too), "r", or "" (it has none)
@@ -128,6 +132,11 @@ private:
         QStringList exprs = {};                             // (evaluate) the expressions, in place of a cell
         std::function<void(const QJsonArray &)> values = {};
         QJsonArray got = {};
+        // (evaluate) What the other session has, for the expressions to use
+        // where this one has nothing by that name: asked of the other one by a
+        // job of its own (lend) just before this one, and shared between the two.
+        bool lend = false;
+        std::shared_ptr<QJsonObject> given = {};
     };
     void setState(const QString &state);
     void pump();

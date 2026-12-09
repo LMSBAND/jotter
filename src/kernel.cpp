@@ -916,6 +916,13 @@ bool Kernel::evaluate(const QString &session, const QStringList &exprs, const QS
     auto *job = new Job{r ? "r" : "python", QString(), cwd, figdir, Done(), {}, QString()};
     job->exprs = exprs;
     job->values = std::move(done);
+    const Session &other = r ? m_python : m_r;
+    if (other.proc && other.proc->state() == QProcess::Running) {
+        auto *lend = new Job{r ? "python" : "r", QString(), cwd, figdir, Done(), {}, QString()};
+        lend->lend = true;
+        lend->given = job->given = std::make_shared<QJsonObject>();
+        m_queue.enqueue(lend);
+    }
     m_queue.enqueue(job);
     pump();
     return true;
@@ -994,8 +1001,15 @@ void Kernel::runSession(Job *job, Session *s)
         s->cwd = job->cwd;
         send(s, {{"op", "chdir"}, {"path", job->cwd}});
     }
+    if (job->lend) {
+        send(s, {{"op", "lend"}, {"id", ++m_seq}});
+        return;
+    }
     if (!job->exprs.isEmpty()) {
-        send(s, {{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}, {"figdir", job->figdir}});
+        QJsonObject request{{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}, {"figdir", job->figdir}};
+        if (job->given && !job->given->isEmpty())
+            request.insert("given", *job->given);
+        send(s, request);
         return;
     }
     QJsonObject request{{"op", "exec"}, {"id", ++m_seq}, {"code", job->code}, {"figdir", job->figdir}};
@@ -1072,6 +1086,9 @@ void Kernel::readSession(Session *s)
             m_job->add(msg.value("text").toString(), Item::Error);
         } else if (type == "values") {
             m_job->got = msg.value("values").toArray();
+        } else if (type == "lent") {
+            if (m_job->given)
+                *m_job->given = msg.value("names").toObject();
         } else if (type == "input") {           // input() or getpass(): it waits for a line
             m_pyWaiting = true;
             m_pySecret = msg.value("secret").toBool();

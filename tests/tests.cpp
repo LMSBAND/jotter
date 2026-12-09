@@ -4231,6 +4231,27 @@ static void test_r()
         CHECK(t.md().contains("Python says <span data-expr=\"answer\">from python</span>."));
         CHECK(t.md().contains("R says <span data-expr=\"answer\">from R</span> and <span data-expr=\"only_r * 21\">42</span>."));
     }
+    // what each has, the other may use: a live value that takes a name from each
+    if (Kernel::canRun("python")) {
+        Typist t;
+        t.ed.loadMarkdown("```r\nanswerR <- 50\nshared <- 'R has this one'\nfruit <- data.frame(name = c('fig', 'pear'), n = c(3, 4))\n```\n\n"
+                          "```python\nanswerPy = 140\nshared = 'Python has this one'\nheights = [1.5, 2.5]\n```\n\n"
+                          "In Python: <span data-expr=\"answerR - answerPy\"></span>, <span data-expr=\"shared\"></span>, "
+                          "<span data-expr=\"int(fruit['n'].sum()) if hasattr(fruit, 'columns') else sum(fruit['n'])\"></span>.\n\n"
+                          "```r\nnothing <- 0\n```\n\n"
+                          "In R: <span data-expr=\"answerPy - answerR\"></span>, <span data-expr=\"shared\"></span>, "
+                          "<span data-expr=\"mean(heights)\"></span>, <span data-expr=\"nope_anywhere\"></span>.\n");
+        t.ed.runAll();
+        QElapsedTimer waited;
+        waited.start();
+        while (!t.md().contains("<span data-expr=\"mean(heights)\">2</span>") && waited.elapsed() < 60000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(t.md().contains("In Python: <span data-expr=\"answerR - answerPy\">-90</span>, <span data-expr=\"shared\">Python has this one</span>, "));
+        CHECK(t.md().contains("sum(fruit['n'])\">7</span>."));
+        CHECK(t.md().contains("In R: <span data-expr=\"answerPy - answerR\">90</span>, <span data-expr=\"shared\">R has this one</span>, "
+                              "<span data-expr=\"mean(heights)\">2</span>, "));
+        CHECK(!t.md().contains("<span data-expr=\"nope_anywhere\">90"));
+    }
 }
 
 int main(int argc, char **argv)

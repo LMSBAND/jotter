@@ -532,11 +532,80 @@ def picture(value):
     return None
 
 
-def evaluate(exprs, ns):
+# ---- what the Python session and the R one have of each other's ----------------
+# Each can say what it has that the other could use: numbers, text, true and
+# false, lists of those, dicts of those by name, and tables. Asked for when
+# live values are worked out, so that one can use names from both.
+# A table goes as {"__frame__": [[column, [values...]], ...]}.
+
+LEND_MOST = 10000       # members of a list, cells of a table: more than that is not lent
+
+
+def lendable(value, depth=0):
+    """value as JSON can hold it; raises ValueError if it is not something to lend."""
+    if value is None or isinstance(value, (bool, str)):
+        if isinstance(value, str) and len(value) > LEND_MOST:
+            raise ValueError
+        return value
+    if isinstance(value, int):
+        return value if abs(value) < 2 ** 53 else float(value)
+    if isinstance(value, float):
+        return value if value == value and abs(value) != float("inf") else None
+    if getattr(value, "shape", None) == () and callable(getattr(value, "item", None)):
+        return lendable(value.item(), depth)                    # a numpy number
+    if depth > 3:
+        raise ValueError
+    columns, shape = getattr(value, "columns", None), getattr(value, "shape", None)
+    if columns is not None and shape is not None and callable(getattr(value, "to_dict", None)):     # a table (pandas)
+        if len(shape) != 2 or shape[0] * shape[1] > LEND_MOST:
+            raise ValueError
+        return {"__frame__": [[str(name), lendable(value[name].tolist(), depth + 1)] for name in columns]}
+    if callable(getattr(value, "tolist", None)) and getattr(value, "ndim", None) == 1:
+        value = value.tolist()                                  # a numpy vector, a pandas column
+    if isinstance(value, (list, tuple)):
+        if len(value) > LEND_MOST:
+            raise ValueError
+        return [lendable(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        if len(value) > 1000 or not all(isinstance(k, str) for k in value):
+            raise ValueError
+        return {k: lendable(v, depth + 1) for k, v in value.items()}
+    raise ValueError
+
+
+def lend(ns):
+    out = {}
+    for name, value in list(ns.items()):
+        if name.startswith("_") or name in ("display",) or callable(value) or type(value).__name__ == "module":
+            continue
+        try:
+            out[name] = lendable(value)
+        except Exception:
+            pass
+    return out
+
+
+def borrowed(value):
+    """What the R session lent, as Python has it: a table is a pandas one where there is pandas."""
+    if isinstance(value, dict) and list(value) == ["__frame__"]:
+        columns = {name: values if isinstance(values, list) else [values] for name, values in value["__frame__"]}
+        try:
+            import pandas
+            return pandas.DataFrame(columns)
+        except Exception:
+            return columns
+    if isinstance(value, dict):
+        return {k: borrowed(v) for k, v in value.items()}
+    return value
+
+
+def evaluate(exprs, ns, given=None):
+    # What the other session lent stands in where this one has nothing by that name.
+    scope = {name: borrowed(value) for name, value in (given or {}).items() if name not in ns}
     out = []
     for expr in exprs:
         try:
-            value = eval(expr, ns)
+            value = eval(expr, ns, scope) if scope else eval(expr, ns)
             data = picture(value)
             if data:
                 out.append({"ok": True, "image": store_png(data)})
@@ -608,7 +677,7 @@ def main():
                 try:
                     if inbox:
                         inbox.start()
-                    values = evaluate(req.get("exprs") or [], ns)
+                    values = evaluate(req.get("exprs") or [], ns, req.get("given"))
                 finally:
                     if inbox:
                         inbox.finish()
@@ -616,6 +685,13 @@ def main():
                 ok = False
             send(type="values", values=values)
             send(type="done", id=req.get("id"), ok=ok)
+        elif op == "lend":
+            try:
+                names = lend(ns)
+            except Exception:
+                names = {}
+            send(type="lent", names=names)
+            send(type="done", id=req.get("id"), ok=True)
         else:
             apply(req)
 

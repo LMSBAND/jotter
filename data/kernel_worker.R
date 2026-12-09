@@ -5,6 +5,7 @@
 #   requests, one JSON object a line on standard input:
 #     {"op": "exec", "id": n, "code": "...", "figdir": "..."}
 #     {"op": "eval", "id": n, "exprs": ["...", ...], "figdir": "..."}     live values in the text
+#     {"op": "lend", "id": n}       what this session has that the Python one could use (see kernel_worker.py)
 #     {"op": "chdir", "path": "..."}
 #     {"op": "env", "set": {NAME: value}, "unset": [NAME]}
 #   what a cell prints goes to standard output as it is; between it come
@@ -12,6 +13,7 @@
 #     {"type": "ready", "pid": n, "r": "4.5.2"}
 #     {"type": "image", "name": "out-xxxxxxxxxxxx.png"}     a plot, written into figdir
 #     {"type": "error", "text": "..."}
+#     {"type": "lent", "names": {name: value, ...}}
 #     {"type": "values", "values": [{"ok": bool, "text": "..."} or {"ok": true, "image": name}, ...]}
 #     {"type": "done", "id": n, "ok": bool}
 #
@@ -105,7 +107,8 @@ local({
                     return(out)
                 }
                 repeat {
-                    out[[length(out) + 1L]] <- value()
+                    v <- value()
+                    out[[length(out) + 1L]] <- if (is.null(v)) NA else v       # (null: a gap, kept in its place)
                     skip()
                     ch <- substr(text, pos, pos)
                     pos <<- pos + 1L
@@ -152,6 +155,70 @@ local({
         for (name in collect_plots(figdir)) send(type = "image", name = name)
     }
 
+    # ---- what this session and the Python one have of each other's -----------------
+    # As kernel_worker.py has it: numbers, text, TRUE and FALSE, vectors and
+    # lists of those, lists of those by name, and tables.
+    lend_most <- 10000L
+    to_json <- function(v, depth = 0L) {        # NULL: not something to lend
+        if (is.factor(v) || inherits(v, c("Date", "POSIXt"))) v <- as.character(v)
+        one <- function(x) {
+            if (is.na(x)) "null"
+            else if (is.character(x)) quoted(x)
+            else if (is.logical(x)) (if (x) "true" else "false")
+            else if (is.finite(x)) format(x, digits = 15, scientific = FALSE, trim = TRUE)
+            else "null"
+        }
+        if (is.data.frame(v)) {
+            if (depth > 3L || nrow(v) * ncol(v) > lend_most) return(NULL)
+            columns <- character(0)
+            for (name in names(v)) {
+                col <- v[[name]]
+                if (is.factor(col) || inherits(col, c("Date", "POSIXt"))) col <- as.character(col)
+                if (!is.atomic(col) || is.complex(col) || is.raw(col)) return(NULL)
+                columns <- c(columns, paste0("[", quoted(name), ",[", paste(vapply(col, one, ""), collapse = ","), "]]"))
+            }
+            return(paste0("{\"__frame__\":[", paste(columns, collapse = ","), "]}"))
+        }
+        if (is.atomic(v) && !is.null(v) && is.null(dim(v)) && !is.complex(v) && !is.raw(v) && !is.object(v)) {
+            if (length(v) > lend_most || length(v) == 0L) return(NULL)
+            each <- vapply(v, one, "", USE.NAMES = FALSE)
+            return(if (length(v) == 1L) each else paste0("[", paste(each, collapse = ","), "]"))
+        }
+        if (is.list(v) && !is.object(v) && depth < 3L && length(v) <= 1000L) {
+            parts <- lapply(v, to_json, depth = depth + 1L)
+            if (any(vapply(parts, is.null, TRUE))) return(NULL)
+            named <- !is.null(names(v)) && all(nzchar(names(v)))
+            if (named) return(paste0("{", paste(paste0(vapply(names(v), quoted, ""), ":", unlist(parts)), collapse = ","), "}"))
+            return(paste0("[", paste(unlist(parts), collapse = ","), "]"))
+        }
+        NULL
+    }
+    lend <- function() {
+        parts <- character(0)
+        for (name in ls(globalenv())) {
+            v <- get(name, envir = globalenv())
+            if (is.function(v)) next
+            json <- tryCatch(to_json(v), error = function(e) NULL)
+            if (!is.null(json)) parts <- c(parts, paste0(quoted(name), ":", json))
+        }
+        paste0("{", paste(parts, collapse = ","), "}")
+    }
+    # What the Python session lent, as R has it: a list whose members are all of
+    # a kind is a vector, a table a data frame.
+    borrowed <- function(v) {
+        if (is.list(v) && identical(names(v), "__frame__")) {
+            columns <- lapply(v[["__frame__"]], function(pair) borrowed(as.list(pair[[2]])))
+            names(columns) <- vapply(v[["__frame__"]], function(pair) pair[[1]], "")
+            return(as.data.frame(columns, stringsAsFactors = FALSE, check.names = FALSE))
+        }
+        if (!is.list(v)) return(v)
+        if (is.null(names(v)) && length(v) && all(vapply(v, function(x) is.atomic(x) && length(x) == 1L, TRUE))) {
+            kinds <- unique(vapply(v[!vapply(v, function(x) is.na(x), TRUE)], function(x) class(x)[1], ""))
+            if (length(kinds) <= 1L) return(unlist(v))
+        }
+        lapply(v, borrowed)
+    }
+
     # ---- live values -------------------------------------------------------------
     # A value as the text shows it: on one line, a number without a tail of
     # digits nobody asked for, the members of a vector with commas between. For
@@ -173,11 +240,11 @@ local({
         if (nchar(text) > 300) paste0(substr(text, 1, 299), "\u2026") else text
     }
     # ...or as a picture, if working it out draws one.
-    evaluate <- function(expr, figdir) {
+    evaluate <- function(expr, figdir, scope) {
         plots <<- tempfile("jotter-plots-")
         dir.create(plots)
         tryCatch({
-            v <- suppressWarnings(withVisible(eval(parse(text = expr, keep.source = FALSE), globalenv())))
+            v <- suppressWarnings(withVisible(eval(parse(text = expr, keep.source = FALSE), scope)))
             if (v$visible && inherits(v$value, c("ggplot", "trellis", "recordedplot"))) print(v$value)
             pictures <- collect_plots(figdir)
             if (length(pictures)) paste0("{\"ok\":true,\"image\":", quoted(pictures[1]), "}")
@@ -280,8 +347,18 @@ local({
         } else if (op == "exec") {
             ok <- tryCatch(run_cell(req$code, req$figdir), interrupt = function(e) FALSE)
             send(type = "done", id = req$id, ok = isTRUE(ok))
+        } else if (op == "lend") {
+            names <- tryCatch(lend(), error = function(e) "{}")
+            send(type = "lent", names = structure(names, class = "json"))
+            send(type = "done", id = req$id, ok = TRUE)
         } else if (op == "eval") {
-            values <- vapply(unlist(req$exprs), function(expr) evaluate(expr, req$figdir), "", USE.NAMES = FALSE)
+            # What the Python session lent stands in where this one has nothing by that name.
+            scope <- new.env(parent = globalenv())
+            for (name in names(req$given)) {
+                if (!exists(name, envir = globalenv(), inherits = FALSE))
+                    tryCatch(assign(name, borrowed(req$given[[name]]), envir = scope), error = function(e) NULL)
+            }
+            values <- vapply(unlist(req$exprs), function(expr) evaluate(expr, req$figdir, scope), "", USE.NAMES = FALSE)
             send(type = "values", values = structure(paste0("[", paste(values, collapse = ","), "]"), class = "json"))
             send(type = "done", id = req$id, ok = TRUE)
         } else if (!is.null(req$id)) {
