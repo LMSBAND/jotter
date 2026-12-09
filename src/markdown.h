@@ -52,8 +52,8 @@ class AssetStore;
 
 // ---- inline content --------------------------------------------------------
 struct Atom {
-    enum Type { None, Image, Math } type = None;
-    QString src;            // image source, or LaTeX for math
+    enum Type { None, Image, Math, Value } type = None;
+    QString src;            // image source, LaTeX for math, or a live value's expression (its value is alt)
     QString alt;
     qreal width = 0;
     bool display = false;   // math: display style

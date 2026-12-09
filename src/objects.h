@@ -58,6 +58,21 @@ public:
     static QRectF handleRect(const QRectF &rect);
 };
 
+// A live value: its value, set in the text it stands in, on a faint tint
+// (red if it could not be worked out the last time).
+class ValueHandler : public ObjectHandler
+{
+    Q_OBJECT
+public:
+    using ObjectHandler::ObjectHandler;
+    QSizeF intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format) override;
+    void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int pos, const QTextFormat &format) override;
+
+private:
+    QFont font(QTextDocument *doc, int pos) const;
+    static QString shown(const QTextFormat &format);
+};
+
 class MathHandler : public ObjectHandler
 {
     Q_OBJECT

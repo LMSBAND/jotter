@@ -434,6 +434,7 @@ void MainWindow::buildUi()
     add(insert, tr("&Meme…"), "insert-image", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_M), [this] { insertMeme(); });
     QAction *table = add(insert, tr("&Table…"), "insert-table", QKeySequence(), [this] { insertTable(); });
     QAction *formula = add(insert, tr("&Formula…"), "insert-math-expression", QKeySequence(Qt::CTRL + Qt::Key_M), [ed] { ed->editMath(); });
+    add(insert, tr("Live &Value…"), QString(), QKeySequence(), [ed] { ed->editValue(); });
     QAction *link = add(insert, tr("&Link…"), "insert-link", QKeySequence(Qt::CTRL + Qt::Key_K), [ed] { ed->editLink(); });
     add(insert, tr("&Database…"), "server-database", QKeySequence(), [this] { insertDatabase(); });
     add(insert, tr("Horizontal &Rule"), "insert-horizontal-rule", QKeySequence(), [ed] { ed->insertRule(); });
@@ -500,6 +501,7 @@ void MainWindow::buildUi()
         m_editor->foldAll(m_editor->hasVisibleCode());      // anything showing: hide it all; otherwise bring it back
         updateHideAll();
     });
+    add(cells, tr("Update &Live Values"), QString(), QKeySequence(), [ed] { ed->refreshValues(); });
     add(cells, tr("&Clear Output"), QString(), QKeySequence(), [ed] { ed->clearOutputs(false); });
     add(cells, tr("Clear All &Outputs"), QString(), QKeySequence(), [ed] { ed->clearOutputs(true); });
     cells->addSeparator();

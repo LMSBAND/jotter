@@ -98,6 +98,8 @@ public slots:
     void insertTable(int rows, int columns);
     void tableOp(const QString &op);        // row-above row-below col-left col-right del-row del-col del-table
     void editMath(bool display = false);    // the formula at the cursor, or a new one
+    void editValue();                       // the live value at the cursor, or a new one
+    void refreshValues();                   // work every live value out again, in the Python session
     void insertRule();
     void paragraphBelow();
     void pastePlain();
@@ -163,6 +165,8 @@ private:
     bool handleEnter(QTextCursor &c);
     bool guardOutput(QKeyEvent *e, QTextCursor &c);   // a key that would edit what a cell printed: eaten
     bool terminalKey(QKeyEvent *e);                 // a key typed into a running cell's output: the cell's input
+    QVector<int> valuePositions(QStringList *exprs) const;
+    void applyValues(const QStringList &exprs, const QJsonArray &values);
     bool inRunningOutput(const QTextCursor &c) const;
     void showLive();                                // the running cell's output as it is so far, with what is being typed
     void toOutputEnd(const QTextBlock &head);
@@ -241,6 +245,7 @@ private:
     QTimer *m_live = nullptr;                       // output arriving is shown at most this often
     int m_liveSteps = -1;                           // the undo depth after the running cell's last output: the next joins it
     bool m_touched = false;                         // keys pressed elsewhere since the cell started: the cursor is left where it is
+    int m_runSteps = -1;                            // the undo depth when the last run's output went in: new values join it
     QString m_lastLang = QStringLiteral("python");
     QCompleter *m_completer = nullptr;
     QStringListModel *m_offered = nullptr;

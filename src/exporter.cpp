@@ -131,6 +131,8 @@ struct Html {
 
     QString atom(const Atom &a) const
     {
+        if (a.type == Atom::Value)
+            return "<span class=\"value\">" + esc(a.alt) + "</span>";
         if (a.type == Atom::Image) {
             const int w = imageWidth(store.resolve(a.src), a.width);
             return QString("<img src=\"%1\" alt=\"%2\"%3>").arg(esc(imageSrc(a.src)), esc(a.alt),

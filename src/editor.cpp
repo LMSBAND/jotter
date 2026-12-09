@@ -76,6 +76,7 @@ Editor::Editor(QWidget *parent) : QTextEdit(parent), theme(Theme::systemIsDark()
     auto *layout = doc->documentLayout();
     layout->registerHandler(ObjFigure, new FigureHandler(this));
     layout->registerHandler(ObjMath, new MathHandler(this));
+    layout->registerHandler(ObjValue, new ValueHandler(this));
     layout->registerHandler(ObjFold, new FoldHandler(this));
     m_renderer = new Renderer(doc, theme);
     m_kernel = new Kernel(this);
@@ -262,6 +263,18 @@ bool Editor::viewportEvent(QEvent *e)
 {
     if (e->type() == QEvent::ToolTip) {     // hovering a link shows where it goes
         auto *help = static_cast<QHelpEvent *>(e);
+        int pos = 0, type = 0;
+        QRectF rect;
+        if (objectAt(docPoint(help->pos()), &pos, &rect, &type) && type == ObjValue) {
+            const QTextCharFormat f = formatAt(pos);
+            QString tip = "= " + f.stringProperty(PExpr);
+            if (!f.stringProperty(PFail).isEmpty())
+                tip += tr("\nCould not be worked out: %1\n(the value shown is from before)").arg(f.stringProperty(PFail));
+            else if (f.stringProperty(PValue).isEmpty())
+                tip += tr("\nNot worked out yet: run the cells it needs");
+            QToolTip::showText(help->globalPos(), tip + tr("\nDouble-click to change it"), viewport());
+            return true;
+        }
         const QString href = anchorAt(help->pos());
         if (href.isEmpty())
             QToolTip::hideText();
@@ -1699,8 +1712,13 @@ void Editor::inlineAutoformat()
             if (formatAt(p).fontFixedPitch())
                 return;             // already code: asterisks in there are just asterisks
         QTextCharFormat after = formatAt(start);
+        const bool value = rule.style == CodeSpan && inner.startsWith('=') && !inner.mid(1).trimmed().isEmpty();
         c.beginEditBlock();
-        if (rule.style < 0) {
+        if (value) {            // `=total`: a live value
+            c.setPosition(start);
+            c.setPosition(end, QTextCursor::KeepAnchor);
+            c.insertText(QString(QChar::ObjectReplacementCharacter), valueFmt(inner.mid(1).trimmed(), QString()));
+        } else if (rule.style < 0) {
             c.setPosition(start);
             c.setPosition(end, QTextCursor::KeepAnchor);
             c.insertText(QString(QChar::ObjectReplacementCharacter), mathFmt(inner, false));
@@ -1719,6 +1737,8 @@ void Editor::inlineAutoformat()
         c.endEditBlock();
         setTextCursor(c);
         setCurrentCharFormat(after);    // typing carries on as it was before the opening mark
+        if (value)
+            refreshValues();
         return;
     }
 }
@@ -1900,6 +1920,8 @@ void Editor::mouseDoubleClickEvent(QMouseEvent *e)
         selectObject(pos);
         if (type == ObjMath)
             editMath();
+        else if (type == ObjValue)
+            editValue();
         else if (type == ObjFold)
             toggleFold();
         return;
@@ -2007,6 +2029,10 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
     } else if (sel.objectType() == ObjMath) {
         menu.addSeparator();
         menu.addAction(tr("Edit Formula…"), this, [this] { editMath(); });
+    } else if (sel.objectType() == ObjValue) {
+        menu.addSeparator();
+        menu.addAction(tr("Edit Live Value…"), this, [this] { editValue(); });
+        menu.addAction(tr("Update Live Values"), this, [this] { refreshValues(); });
     }
     const QTextBlock head = cellHead(cur.block());
     if (head.isValid()) {

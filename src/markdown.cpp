@@ -164,6 +164,8 @@ struct Sax {
     struct Entry { Style style; bool link; QString href; };
     QVector<Entry> stack;
     QString html;               // raw inline HTML not yet interpreted
+    bool valueOpen = false;     // inside <span data-expr="...">: the text is the value
+    QString valueExpr, valueText;
     int capture = 0;            // collecting text for: 1 an image's alt, 2 a formula
     int captureDepth = 0;
     Atom atom;
@@ -195,6 +197,10 @@ struct Sax {
         if (t.isEmpty())
             return;
         t.replace('\n', ' ');
+        if (valueOpen) {
+            valueText += t;
+            return;
+        }
         runs.append(Run{t, styles() | extra, href(), Atom()});
     }
     void addAtom(const Atom &a)
@@ -229,9 +235,21 @@ struct Sax {
         runs.clear();
         stack.clear();
     }
+    void closeValue()
+    {
+        if (!valueOpen)
+            return;
+        valueOpen = false;
+        Atom a;
+        a.type = Atom::Value;
+        a.src = valueExpr;
+        a.alt = valueText;
+        addAtom(a);
+    }
     void closeLeaf()
     {
         flushHtml();
+        closeValue();       // (one that was never closed ends with its paragraph)
         if (cell) {
             row.append(runs);
         } else {
@@ -271,7 +289,14 @@ struct Sax {
             const QString name = m.hasMatch() ? m.captured(2).toLower() : QString();
             const bool closing = m.hasMatch() && !m.captured(1).isEmpty();
             Style style;
-            if (name == "br") {
+            if (name == "span" && !closing && htmlAttrs(m.captured(3)).contains("data-expr")) {
+                closeValue();
+                valueOpen = true;
+                valueExpr = htmlAttrs(m.captured(3)).value("data-expr");
+                valueText.clear();
+            } else if (name == "span" && closing && valueOpen) {
+                closeValue();
+            } else if (name == "br") {
                 addText(QString(QChar::LineSeparator));
             } else if (name == "img" && !closing) {
                 addAtom(imgAtom(m.captured(3)));
@@ -925,6 +950,13 @@ QString MarkdownWriter::fileSrc(const QString &src)
 
 QString MarkdownWriter::atomText(const Atom &a, bool html) const
 {
+    if (a.type == Atom::Value) {
+        QString shown = a.alt;
+        shown.replace('\n', ' ');
+        shown = escapeText(shown, true, true, false, true, true);
+        shown.replace('<', "&lt;").replace('>', "&gt;");
+        return "<span data-expr=\"" + attrEscape(a.src) + "\">" + shown + "</span>";
+    }
     if (a.type == Atom::Math) {
         const QString tex = a.src.simplified();
         if (tex.isEmpty())
@@ -1090,6 +1122,11 @@ Runs MarkdownWriter::runsOf(const QTextBlock &block) const
             r.atom.type = Atom::Math;
             r.atom.src = cf.stringProperty(PTex);
             r.atom.display = cf.boolProperty(PDisplay);
+            break;
+        case ObjValue:
+            r.atom.type = Atom::Value;
+            r.atom.src = cf.stringProperty(PExpr);
+            r.atom.alt = cf.stringProperty(PValue);
             break;
         case QTextFormat::ImageObject:      // pasted HTML
             r.atom.type = Atom::Image;
@@ -1575,6 +1612,8 @@ void MarkdownReader::insertRuns(const Runs &runs)
             if (m_store)
                 src = m_store->fromMarkdown(src, m_import);
             f = figureFmt(src, r.atom.width, r.atom.alt);
+        } else if (r.atom.type == Atom::Value) {
+            f = valueFmt(r.atom.src, r.atom.alt);
         } else {
             f = mathFmt(r.atom.src, r.atom.display);
         }

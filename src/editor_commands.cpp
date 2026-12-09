@@ -14,6 +14,8 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QInputDialog>
+#include <QJsonObject>
+#include <QLineEdit>
 #include <QLabel>
 #include <QMenu>
 #include <QPlainTextEdit>
@@ -848,7 +850,118 @@ void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
     if (!ok && !m_stopped)
         m_queue.clear();
     m_stopped = false;
+    m_runSteps = document()->availableUndoSteps();
     runNext();
+    if (!m_isRunning && m_queue.isEmpty())
+        refreshValues();        // the last of the cells run: what the text says of them, again
+}
+
+// The live values in the text, in order: where each is, and what it says to work out.
+QVector<int> Editor::valuePositions(QStringList *exprs) const
+{
+    QVector<int> at;
+    for (QTextBlock b = document()->firstBlock(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (frag.charFormat().objectType() != ObjValue)
+                continue;
+            for (int p = frag.position(); p < frag.position() + frag.length(); ++p) {
+                at.append(p);
+                exprs->append(frag.charFormat().stringProperty(PExpr));
+            }
+        }
+    }
+    return at;
+}
+
+// Work every live value out again, in the document's Python session. With no
+// session running there is nothing new to know: they stay as they are.
+void Editor::refreshValues()
+{
+    QStringList exprs;
+    valuePositions(&exprs);
+    if (exprs.isEmpty())
+        return;
+    const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
+    m_kernel->evaluate(exprs, cwd, [this, exprs](const QJsonArray &values) { applyValues(exprs, values); });
+}
+
+void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
+{
+    QStringList now;
+    const QVector<int> at = valuePositions(&now);
+    if (now != exprs || values.size() != exprs.size())
+        return;         // the text changed while they were worked out: they will be again
+    QTextDocument *doc = document();
+    QTextCursor c(doc);
+    bool open = false;
+    for (int i = 0; i < at.size(); ++i) {
+        const QTextCharFormat was = formatAt(at[i]);
+        const QJsonObject v = values[i].toObject();
+        QTextCharFormat f = was;
+        if (v.value("ok").toBool()) {
+            f.setProperty(PValue, v.value("text").toString());
+            f.clearProperty(PFail);
+        } else {
+            f.setProperty(PFail, v.value("text").toString());   // (what it said before stays, marked)
+        }
+        if (f == was)
+            continue;
+        if (!open) {
+            // part of the run that changed them, if nothing else was edited since
+            if (m_runSteps >= 0 && doc->availableUndoSteps() == m_runSteps)
+                c.joinPreviousEditBlock();
+            else
+                c.beginEditBlock();
+            open = true;
+        }
+        c.setPosition(at[i]);
+        c.setPosition(at[i] + 1, QTextCursor::KeepAnchor);
+        c.setCharFormat(f);
+    }
+    if (open)
+        c.endEditBlock();
+    m_runSteps = -1;
+}
+
+// The live value at the cursor, or a new one there: a Python expression,
+// worked out in the document's session (Insert > Live Value, or `=total`).
+void Editor::editValue()
+{
+    QTextCursor c = textCursor();
+    if (verbatim(kindOf(c.block())))
+        return;
+    const QTextDocument *doc = document();
+    auto isValue = [&](int p) {
+        return p >= 0 && doc->characterAt(p) == QChar::ObjectReplacementCharacter && formatAt(p).objectType() == ObjValue;
+    };
+    int pos = -1;
+    if (c.hasSelection() && c.selectionEnd() - c.selectionStart() == 1 && isValue(c.selectionStart()))
+        pos = c.selectionStart();
+    else if (!c.hasSelection() && isValue(c.position()))
+        pos = c.position();
+    else if (!c.hasSelection() && isValue(c.position() - 1))
+        pos = c.position() - 1;
+    QString expr = pos >= 0 ? formatAt(pos).stringProperty(PExpr) : c.selectedText();
+    bool ok = false;
+    expr = QInputDialog::getText(this, tr("Live Value"),
+                                 tr("A Python expression, worked out in this document's Python session whenever cells run.\n"
+                                    "For example  total   or   f\"{mean:.1f}\"   or   len(df)"),
+                                 QLineEdit::Normal, expr, &ok).trimmed();
+    if (!ok)
+        return;
+    c.beginEditBlock();
+    if (pos >= 0) {
+        c.setPosition(pos);
+        c.setPosition(pos + 1, QTextCursor::KeepAnchor);
+    }
+    const QString keep = pos >= 0 && formatAt(pos).stringProperty(PExpr) == expr ? formatAt(pos).stringProperty(PValue) : QString();
+    c.removeSelectedText();
+    if (!expr.isEmpty())
+        c.insertText(QString(QChar::ObjectReplacementCharacter), valueFmt(expr, keep));
+    c.endEditBlock();
+    setTextCursor(c);
+    refreshValues();
 }
 
 // Replace whatever the cell printed last time with what it printed now. What

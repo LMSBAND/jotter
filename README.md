@@ -131,6 +131,17 @@ newest save, after the ones gone back over, and Save As makes it a document of
 its own. The saves are in a hidden folder beside the document
 (`.notes.history`), with the pictures each of them had.
 
+A live value puts a result in the text: type `` `=total` `` (a backtick,
+an equals sign, any Python expression, a backtick), or Insert > Live Value, and
+the sentence shows what `total` is in the document's Python session. Every
+time cells run, the values are worked out again, so the text says what the
+analysis says now. `` `=f"{mean:.1f}"` `` formats one; `` `=len(df)` ``,
+`` `=_.iloc[0, 0]` `` after a `sql` cell, anything Python can say on one line.
+Double-click one to change it; hover for what it is of. One that cannot be
+worked out (a name the session does not have yet) keeps what it said before,
+on red. In the file each is `<span data-expr="total">1,234</span>`, so the
+value is what other Markdown readers show.
+
 A `sql` cell runs in that same session, on SQLite. The rows a query gives back
 are printed under the cell and are `_` in the next Python cell (`_["score"]` is
 one column, `_.columns` the names), and `:name` in a query is the Python

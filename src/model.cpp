@@ -196,6 +196,15 @@ QTextCharFormat figureFmt(const QString &src, qreal width, const QString &alt)
     return f;
 }
 
+QTextCharFormat valueFmt(const QString &expr, const QString &value)
+{
+    QTextCharFormat f;
+    f.setObjectType(ObjValue);
+    f.setProperty(PExpr, expr);
+    f.setProperty(PValue, value);
+    return f;
+}
+
 QTextCharFormat mathFmt(const QString &tex, bool display)
 {
     QTextCharFormat f;

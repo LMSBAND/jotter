@@ -14,6 +14,7 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 - [ ] **Stop means stop**: Ctrl+. ends everything a cell started, not just the cell
 - [ ] **Type into a running cell**: its output works like a terminal, for `input()`, `ssh -t`, prompts of every kind
 - [ ] **Questions and passwords** a cell asks (ssh, git, sudo, `read -p`) come up in a window
+- [ ] **Live values**: `` `=total` `` in a sentence shows what `total` is, and changes when the analysis does
 - [ ] **Environment variables** are offered as you type, written the way the cell's language reads them
 - [ ] **Updates** are checked against the release's checksums before they install
 
@@ -74,6 +75,25 @@ plt.title("sin(x) / x")
 ```
 
 - [ ] Run it, then drag the picture's corner to resize it
+
+## Live values in the text
+
+A result can sit in a sentence and keep up with the analysis. Run this cell:
+
+```python
+birds = [12, 7, 31, 4, 19]
+total = sum(birds)
+```
+
+On the empty line below, type exactly `` We counted `=total` birds. `` (the closing backtick turns `=total` into the number):
+
+- [ ] The number appeared once the cell had run
+
+Now change `4` to `400` in the cell and run it again. The sentence changes with it.
+
+- [ ] The sentence kept up
+
+`` `=f"{total / len(birds):.1f}"` `` formats a value, and Insert > Live Value makes one from a box. Double-click one to change it, hover for what it is of. One that cannot be worked out yet keeps what it said, on red. In the saved file it is `<span data-expr="total">473</span>`, so other Markdown readers show the number.
 
 ## Output stays put
 

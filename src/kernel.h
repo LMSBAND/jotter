@@ -9,6 +9,7 @@
 // Either way the result is a list of output items, in order.
 #pragma once
 
+#include <QJsonArray>
 #include <QMap>
 #include <QObject>
 #include <QProcess>
@@ -80,6 +81,12 @@ public:
     void type(const QString &line);                 // a line for it (without the newline)
     void endInput();                                // Ctrl+D: nothing more is coming
 
+    // What each expression comes to in the Python session, for the live
+    // values in the text: done() gets {"ok": bool, "text": "..."} for each, in
+    // order. Queued like a cell. False (and nothing done) if there is no
+    // session running: nothing has been worked out, so there is nothing new.
+    bool evaluate(const QStringList &exprs, const QString &cwd, std::function<void(const QJsonArray &)> done);
+
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.
     void run(const QString &info, const QString &code, const QString &cwd, const QString &figdir, Done done);
@@ -106,6 +113,9 @@ private:
         QVector<Item> items;
         QString tmp;
         void add(const QString &s, Item::Type type = Item::Text);
+        QStringList exprs = {};                             // (evaluate) the expressions, in place of a cell
+        std::function<void(const QJsonArray &)> values = {};
+        QJsonArray got = {};
     };
     void setState(const QString &state);
     void pump();

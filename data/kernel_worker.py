@@ -12,6 +12,7 @@ uses the standard library only.
              {"op": "interrupt"}        (Windows; elsewhere Jotter sends SIGINT)
              {"op": "input", "text": "..."}  a line typed in, for input() or getpass()
              {"op": "input", "eof": true}    Ctrl+D: nothing more is coming
+             {"op": "eval", "id": n, "exprs": ["..."]}   the live values in the text
   stdout   whatever the cell prints (stderr is merged in by the parent),
            interleaved with control records of the form  \\x1e<token>{json}\\n
            (the token is JOTTER_KERNEL_TOKEN, from Jotter):
@@ -19,6 +20,7 @@ uses the standard library only.
              {"type": "error", "text": "traceback…"}
              {"type": "done", "id": n, "ok": bool}
              {"type": "input", "secret": bool}           the cell waits for a line
+             {"type": "values", "values": [{"ok": bool, "text": "..."}]}   (eval) before its done
 """
 import ast
 import hashlib
@@ -489,6 +491,33 @@ def ask(prompt="", secret=False):
     return text
 
 
+def shown(value):
+    """A value as a live value in the text shows it: on one line, a number
+    without a tail of digits nobody asked for. For more than that, the
+    expression formats it itself (f"{total:,.2f}")."""
+    if getattr(value, "shape", None) == () and callable(getattr(value, "item", None)):
+        try:
+            value = value.item()        # a numpy number
+        except Exception:
+            pass
+    if isinstance(value, float) and not isinstance(value, bool):
+        text = str(int(value)) if value.is_integer() and abs(value) < 1e15 else format(value, ".6g")
+    else:
+        text = str(value)
+    text = " ".join(text.split())
+    return text if len(text) <= 300 else text[:299] + "…"
+
+
+def evaluate(exprs, ns):
+    out = []
+    for expr in exprs:
+        try:
+            out.append({"ok": True, "text": shown(eval(expr, ns))})
+        except Exception as e:
+            out.append({"ok": False, "text": "%s: %s" % (type(e).__name__, e)})
+    return out
+
+
 def main():
     global FIGDIR, _readline
     # Keep the control channel to ourselves: the cell sees an empty stdin.
@@ -542,6 +571,20 @@ def main():
             except KeyboardInterrupt:
                 ok = False
                 send(type="error", text="KeyboardInterrupt")
+            send(type="done", id=req.get("id"), ok=ok)
+        elif op == "eval":
+            values, ok = [], True
+            try:
+                try:
+                    if inbox:
+                        inbox.start()
+                    values = evaluate(req.get("exprs") or [], ns)
+                finally:
+                    if inbox:
+                        inbox.finish()
+            except KeyboardInterrupt:
+                ok = False
+            send(type="values", values=values)
             send(type="done", id=req.get("id"), ok=ok)
         else:
             apply(req)

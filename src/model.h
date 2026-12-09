@@ -32,6 +32,9 @@ enum Prop {
     PDisplay,                               // math: display (centred, own line) rather than inline
     PCode,                                  // fold object: the hidden cell's source
     PRaw,                                   // inline text written back to Markdown verbatim (unknown HTML)
+    PExpr,                                  // live value: the Python expression it shows
+    PValue,                                 // live value: what that came to, the last time it was worked out
+    PFail,                                  // live value: why it could not be worked out the last time ("" if it could)
     PFace = QTextFormat::UserProperty + 30, // the document (its root frame): the text face it is set in, by name
     PScript,                                // the document: it is a screenplay
 };
@@ -40,7 +43,7 @@ enum Kind { Para, Code, Output, Raw, Fold, Rule, Quote, Heading,
             Scene, Character, Paren, Dialogue, Transition };    // the parts of a screenplay (its action is Para)
 
 // Inline objects: each occupies one QChar::ObjectReplacementCharacter in the text.
-enum { ObjFigure = QTextFormat::UserObject + 1, ObjMath, ObjFold };
+enum { ObjFigure = QTextFormat::UserObject + 1, ObjMath, ObjFold, ObjValue };
 
 enum Style { Bold = 0x1, Italic = 0x2, Strike = 0x4, Underline = 0x8, CodeSpan = 0x10, RawSpan = 0x20 };
 Q_DECLARE_FLAGS(Styles, Style)
@@ -80,6 +83,9 @@ QTextBlockFormat blockFmt(Kind kind = Para, int level = 0, const QString &lang =
 QTextCharFormat charFmt(Styles styles, const QString &href = QString());
 QTextCharFormat figureFmt(const QString &src, qreal width = 0, const QString &alt = QString());
 QTextCharFormat mathFmt(const QString &tex, bool display);
+// A live value: what a Python expression comes to, shown in the text and
+// worked out again whenever cells run (see Editor::refreshValues).
+QTextCharFormat valueFmt(const QString &expr, const QString &value);
 QTextCharFormat foldFmt(const QString &lang, const QString &code);
 QTextTableFormat tableFmt(int columns);
 QTextTable *insertTable(QTextCursor &cursor, int rows, int columns);    // leaves no stray empty paragraph

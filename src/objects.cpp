@@ -168,6 +168,66 @@ MathHandler::Geometry MathHandler::geometry(QTextDocument *doc, int pos, const Q
     return {true, em, w, padTop + h + padBottom, padTop};
 }
 
+// ---- live values --------------------------------------------------------------
+
+QString ValueHandler::shown(const QTextFormat &format)
+{
+    const QString value = format.stringProperty(PValue);
+    return value.isEmpty() ? QStringLiteral("=") + format.stringProperty(PExpr) : value;
+}
+
+QFont ValueHandler::font(QTextDocument *doc, int pos) const
+{
+    // the text's own: the text before it, or failing that after it. (Read
+    // from the block's pieces: a cursor here would lay the line out again,
+    // which is what is being done.)
+    const QTextBlock block = doc->findBlock(pos);
+    QTextCharFormat f = block.charFormat();
+    bool found = false;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment piece = it.fragment();
+        if (piece.charFormat().objectType() != QTextFormat::NoObject)
+            continue;
+        if (piece.position() < pos || !found) {
+            f = piece.charFormat();
+            found = true;
+        }
+        if (piece.position() >= pos)
+            break;
+    }
+    return f.font().resolve(doc->defaultFont());
+}
+
+QSizeF ValueHandler::intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format)
+{
+    const QFontMetricsF fm(font(doc, pos));
+    return QSizeF(fm.horizontalAdvance(shown(format)) + 6, fm.ascent());
+}
+
+void ValueHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int pos, const QTextFormat &format)
+{
+    const Theme &th = ed->theme;
+    ed->noteObject(pos, rect, ObjValue);
+    const QFont f = font(doc, pos);
+    const QFontMetricsF fm(f);
+    const bool failed = !format.stringProperty(PFail).isEmpty();
+    const bool pending = format.stringProperty(PValue).isEmpty();
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    const QRectF tint(rect.left(), rect.bottom() - fm.ascent() - 1, rect.width(), fm.ascent() + fm.descent() + 2);
+    QColor wash = failed ? th.error : th.link;
+    wash.setAlpha(failed ? 40 : 28);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(wash);
+    painter->drawRoundedRect(tint, 3, 3);
+    painter->setFont(f);
+    painter->setPen(pending ? th.muted : th.text);
+    painter->drawText(QPointF(rect.left() + 3, rect.bottom()), shown(format));
+    if (selected(pos))
+        this->wash(painter, rect);
+    painter->restore();
+}
+
 QSizeF MathHandler::intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format)
 {
     const Geometry g = geometry(doc, pos, format);

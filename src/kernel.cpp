@@ -696,6 +696,18 @@ void Kernel::pump()
         runOnce(m_job);
 }
 
+bool Kernel::evaluate(const QStringList &exprs, const QString &cwd, std::function<void(const QJsonArray &)> done)
+{
+    if (!m_py || m_py->state() != QProcess::Running || exprs.isEmpty())
+        return false;
+    auto *job = new Job{"python", QString(), cwd, QString(), Done(), {}, QString()};
+    job->exprs = exprs;
+    job->values = std::move(done);
+    m_queue.enqueue(job);
+    pump();
+    return true;
+}
+
 void Kernel::finish(bool ok)
 {
     Job *job = m_job;
@@ -706,7 +718,10 @@ void Kernel::finish(bool ok)
     if (!job->tmp.isEmpty())
         QDir(job->tmp).removeRecursively();
     setState(m_py ? "idle" : "off");
-    job->done(job->items, ok);
+    if (job->values)
+        job->values(job->got);
+    else if (job->done)
+        job->done(job->items, ok);
     delete job;
     pump();
 }
@@ -755,6 +770,10 @@ void Kernel::runPython(Job *job)
     } else if (job->cwd != m_pyCwd) {
         m_pyCwd = job->cwd;
         send({{"op", "chdir"}, {"path", job->cwd}});
+    }
+    if (!job->exprs.isEmpty()) {
+        send({{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}});
+        return;
     }
     QJsonObject request{{"op", "exec"}, {"id", ++m_seq}, {"code", job->code}, {"figdir", job->figdir}};
     if (isSql(langName(job->info)))
@@ -828,6 +847,8 @@ void Kernel::readPython()
             m_job->items.append(Item{Item::Image, msg.value("name").toString()});
         } else if (type == "error") {
             m_job->add(msg.value("text").toString(), Item::Error);
+        } else if (type == "values") {
+            m_job->got = msg.value("values").toArray();
         } else if (type == "input") {           // input() or getpass(): it waits for a line
             m_pyWaiting = true;
             m_pySecret = msg.value("secret").toBool();

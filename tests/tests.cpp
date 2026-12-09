@@ -1036,6 +1036,67 @@ static void test_terminal()
     CHECK_EQ(t.md(), stopped);
 }
 
+// Live values: a Python expression in the text, shown as what it comes to
+// and worked out again whenever cells run. In the file, the value in a span
+// that says what it is of, so other Markdown readers show the value.
+static void test_live_values()
+{
+    auto until = [](const std::function<bool()> &done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    {
+        Typist t;                                               // read and written back as they were
+        const QString md = "We counted <span data-expr=\"total\">1,234</span> birds.\n\n"
+                           "<span data-expr=\"f&quot;{mean:.1f}&quot; if mean &gt; 0 else 'none'\">3.5</span> on average.\n";
+        t.ed.loadMarkdown(md);
+        CHECK_EQ(t.md(), md);
+        int values = 0;
+        for (QTextBlock b = t.ed.document()->firstBlock(); b.isValid(); b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it)
+                values += it.fragment().charFormat().objectType() == ObjValue;
+        CHECK_EQ(values, 2);
+        CHECK(t.ed.toPlainText().startsWith("We counted \xEF\xBF\xBC birds."));
+    }
+    if (!Kernel::canRun("python"))
+        return;
+    Typist t;
+    const QString cell = "```python\nn = 41 + 1\n```\n";
+    t.ed.loadMarkdown(cell + "\nThe answer is \n");
+    t.ed.moveCursor(QTextCursor::End);
+    t.type(" `=n`");                                            // typed: a live value, not yet worked out
+    CHECK(t.md().contains("The answer is <span data-expr=\"n\"></span>"));
+    QTextCursor c(t.ed.document());
+    t.ed.setTextCursor(c);
+    t.ed.runCell(false);
+    CHECK(until([&] { return t.md().contains("<span data-expr=\"n\">42</span>"); }));      // worked out once the cell has run
+    CHECK(t.md().contains("```output") == false);               // (n = ... prints nothing)
+    // the analysis changes: so does the text
+    for (QTextBlock b = t.ed.document()->firstBlock(); b.isValid(); b = b.next()) {
+        if (b.text() == "n = 41 + 1") {
+            QTextCursor line(b);
+            line.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            line.insertText("n = 7 * 6 + 1");
+            t.ed.setTextCursor(line);
+            break;
+        }
+    }
+    t.ed.runCell(false);
+    CHECK(until([&] { return t.md().contains("<span data-expr=\"n\">43</span>"); }));
+    // what cannot be worked out keeps what it said, and says why when hovered
+    t.ed.moveCursor(QTextCursor::End);
+    t.type(" `=nope`");
+    CHECK(until([&] {
+        QTextCursor end(t.ed.document());
+        end.movePosition(QTextCursor::End);
+        return !end.charFormat().stringProperty(PFail).isEmpty();
+    }));
+    CHECK(t.md().contains("<span data-expr=\"n\">43</span>"));
+}
+
 // Insert > Meme: the words drawn on the picture, or above it.
 static void test_meme()
 {
@@ -3243,6 +3304,7 @@ int main(int argc, char **argv)
         {"meme", test_meme},
         {"welcome", test_welcome},
         {"terminal", test_terminal},
+        {"live_values", test_live_values},
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},
