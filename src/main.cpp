@@ -94,8 +94,8 @@ int main(int argc, char **argv)
             return 0;   // another window, started in the same moment, took it and has come forward
     } else if (!leftover.isEmpty()) {
         window.restoreLeftover(leftover);
-    } else {
-        window.offerRecovery();
+    } else if (!window.offerRecovery()) {
+        window.welcome(false);      // a new install, or a new version: the tour of it
     }
     return app.exec();
 }

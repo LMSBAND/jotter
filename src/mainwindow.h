@@ -27,7 +27,8 @@ public:
     MainWindow();
     ~MainWindow() override;
     void open(const QString &path);     // a file that does not exist yet becomes a new document with that name
-    void offerRecovery();               // after a crash: bring back the unsaved, untitled documents
+    bool offerRecovery();               // after a crash: bring back the unsaved, untitled documents (false: there were none)
+    void welcome(bool always);          // the welcome tour (data/welcome.md): once for each version, or whenever asked
     void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
     static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
 

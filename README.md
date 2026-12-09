@@ -142,6 +142,11 @@ Insert > Database starts one without writing any SQL: it asks for the file, the
 table's name, its columns and what kind of data each holds, and puts the answer
 in the document as a `sql` cell, which it runs.
 
+The first time each version starts (a new install or an update), it opens a
+welcome tour: a page of things to try, one section for each part of Jotter,
+with a box to tick for each. It is a copy of your own, kept in Jotter's data
+folder, and Help > Welcome Tour brings it back. Its text is `data/welcome.md`.
+
 Cell > Environment Variables holds `NAME=value` lines that every cell finds in
 its environment, in any language. They are kept in Jotter's settings on this
 computer, not in the document, so a password or a key stays out of the file.

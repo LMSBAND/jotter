@@ -901,6 +901,51 @@ static void test_editor_output()
     CHECK_EQ(l.md(), QString("```python\nprint('new')\n```\n"));
 }
 
+// The welcome tour: once for each version, as a copy of the user's own; again whenever asked.
+static void test_welcome()
+{
+    QString path;
+    {
+        MainWindow w;
+        w.show();
+        w.welcome(false);
+        path = w.windowFilePath();
+        CHECK(path.endsWith("/welcome/Welcome to Jotter.md"));
+        CHECK(QFileInfo(path).isWritable());                // (not a read-only copy of the resource)
+        auto *ed = w.findChild<Editor *>();
+        CHECK(ed && ed->document()->firstBlock().text() == "Welcome to Jotter");
+        int cells = 0;
+        for (QTextBlock b = ed->document()->firstBlock(); b.isValid(); b = b.next())
+            cells += cellHead(b) == b;
+        CHECK(cells >= 10);
+        w.close();
+    }
+    {
+        MainWindow w;                                       // the same version again: no tour
+        w.show();
+        w.welcome(false);
+        CHECK(w.windowFilePath().isEmpty());
+        QFile mine(path);                                   // what was done in it stays...
+        CHECK(mine.open(QIODevice::Append));
+        mine.write("my own line\n");
+        mine.close();
+        w.welcome(true);                                    // ...when it is asked for again
+        CHECK_EQ(w.windowFilePath(), path);
+        CHECK(w.findChild<Editor *>()->toPlainText().contains("my own line"));
+        w.close();
+    }
+    QSettings().setValue("welcomed", "0.0.1");              // an update: the new version's tour, in place of the old
+    QSettings().setValue("welcomeCopy", "0.0.1");
+    {
+        MainWindow w;
+        w.show();
+        w.welcome(false);
+        CHECK_EQ(w.windowFilePath(), path);
+        CHECK(!w.findChild<Editor *>()->toPlainText().contains("my own line"));
+        w.close();
+    }
+}
+
 // Insert > Meme: the words drawn on the picture, or above it.
 static void test_meme()
 {
@@ -3106,6 +3151,7 @@ int main(int argc, char **argv)
         {"editor_cells", test_editor_cells},
         {"editor_output", test_editor_output},
         {"meme", test_meme},
+        {"welcome", test_welcome},
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},

@@ -525,6 +525,7 @@ void MainWindow::buildUi()
     add(view, tr("&Actual Size"), "zoom-original", QKeySequence(Qt::CTRL + Qt::Key_0), [this] { zoomBy(0); });
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
+    add(help, tr("&Welcome Tour"), QString(), QKeySequence(), [this] { welcome(true); });
     add(help, tr("Check for &Updates…"), QString(), QKeySequence(), [this] { checkForUpdates(); });
 
     // Editing shortcuts belong to the page: Shift+Enter in the find box must not run a cell.
@@ -1939,7 +1940,7 @@ bool MainWindow::restoreFrom(const QString &file, const QString &path)
     return true;
 }
 
-void MainWindow::offerRecovery()
+bool MainWindow::offerRecovery()
 {
     QFileInfoList leftovers;
     for (const QFileInfo &fi : QDir(recoveryDir()).entryInfoList({"untitled-*.md"}, QDir::Files, QDir::Time)) {
@@ -1948,7 +1949,7 @@ void MainWindow::offerRecovery()
         leftovers.append(fi);
     }
     if (leftovers.isEmpty())
-        return;
+        return false;
     // Every one of them is offered: each window that went down had its own.
     // The newest comes back in this window, the others in windows of their own.
     const QFileInfo newest = leftovers.first();
@@ -1967,16 +1968,45 @@ void MainWindow::offerRecovery()
     if (box.clickedButton() == discard) {
         for (const QFileInfo &fi : leftovers)
             QFile::remove(fi.absoluteFilePath());
-        return;
+        return true;
     }
     if (box.clickedButton() != restore)
-        return;
+        return true;
     if (restoreFrom(newest.absoluteFilePath(), QString())) {
         writeRecovery();        // this window's own copy, before the one it came from goes
         QFile::remove(newest.absoluteFilePath());
     }
     for (int i = 1; i < leftovers.size(); ++i)      // (each of those removes its leftover once it has it)
         QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--restore", leftovers[i].absoluteFilePath()});
+    return true;
+}
+
+// The welcome tour: by itself the first time each version starts (a new
+// install, or an update), and from Help > Welcome Tour. It is a copy of the
+// user's own, so that its cells run and its boxes tick and stay ticked; a new
+// version's tour takes the place of the last one's.
+void MainWindow::welcome(bool always)
+{
+    const QString version = QCoreApplication::applicationVersion();
+    if (!always && m_settings.contains("welcomed") && m_settings.value("welcomed").toString() == version)
+        return;
+    m_settings.setValue("welcomed", version);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/welcome";
+    const QString path = dir + "/Welcome to Jotter.md";
+    if (!QFile::exists(path) || m_settings.value("welcomeCopy").toString() != version) {
+        QFile tour(":/welcome.md");
+        QSaveFile copy(path);
+        if (!QDir().mkpath(dir) || !tour.open(QIODevice::ReadOnly) || !copy.open(QIODevice::WriteOnly))
+            return;
+        copy.write(tour.readAll());     // (written, not copied: a copy of a resource cannot be written to)
+        if (!copy.commit())
+            return;
+        m_settings.setValue("welcomeCopy", version);
+    }
+    if (pristine())
+        open(path);
+    else
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
 }
 
 // Started with --restore: a leftover from a window that went down, as an
