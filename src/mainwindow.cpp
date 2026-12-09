@@ -64,6 +64,7 @@
 #include <QVBoxLayout>
 #include <QVersionNumber>
 #include <algorithm>
+#include <functional>
 #include <cstdio>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -311,6 +312,12 @@ MainWindow::MainWindow()
     m_wordTimer.setSingleShot(true);
     m_wordTimer.setInterval(400);
     connect(&m_wordTimer, &QTimer::timeout, this, &MainWindow::updateWords);
+    // Where the cursor's cell was seen before: looked up once the typing or the moving about stops.
+    connect(m_editor, &QTextEdit::cursorPositionChanged, &m_seenTimer, QOverload<>::of(&QTimer::start));
+    connect(m_editor->document(), &QTextDocument::contentsChanged, &m_seenTimer, QOverload<>::of(&QTimer::start));
+    m_seenTimer.setSingleShot(true);
+    m_seenTimer.setInterval(500);
+    connect(&m_seenTimer, &QTimer::timeout, this, &MainWindow::updateSeen);
     m_recoveryTimer.setInterval(30000);
     connect(&m_recoveryTimer, &QTimer::timeout, this, &MainWindow::writeRecovery);
     m_recoveryTimer.start();
@@ -582,6 +589,25 @@ void MainWindow::buildUi()
     add(cells, tr("Clear All &Outputs"), QString(), QKeySequence(), [ed] { ed->clearOutputs(true); });
     cells->addSeparator();
     add(cells, tr("Environment &Variables…"), QString(), QKeySequence(), [this] { editEnvironment(); });
+    cells->addSeparator();
+    // Code Jotter has seen before, and where (recall.h). Folders are learned when asked, never on their own.
+    QMenu *seen = cells->addMenu(tr("Seen &Before"));
+    add(seen, tr("&Learn a Folder…"), QString(), QKeySequence(), [this] {
+        const QString from = m_path.isEmpty() ? QDir::homePath() : QFileInfo(m_path).absolutePath();
+        const QString folder = QFileDialog::getExistingDirectory(this, tr("Learn a Folder"), from);
+        if (!folder.isEmpty())
+            learnFolder(folder);
+    });
+    add(seen, tr("Learn Them &Again"), QString(), QKeySequence(), [this] { learnAgain(); });
+    m_forget = seen->addMenu(tr("&Forget a Folder"));
+    connect(m_forget, &QMenu::aboutToShow, this, &MainWindow::fillForget);
+    seen->addSeparator();
+    m_seenOn = add(seen, tr("&Say Where a Cell Was Seen"), QString(), QKeySequence(), [this](bool on) {
+        m_settings.setValue("seen", on);
+        updateSeen();
+    });
+    m_seenOn->setCheckable(true);
+    m_seenOn->setChecked(m_settings.value("seen", true).toBool());
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     m_dark = add(view, tr("&Dark Paper"), QString(), QKeySequence(), [this](bool on) {
@@ -768,10 +794,22 @@ void MainWindow::buildUi()
     m_libraries->setVisible(m_settings.value("libraries", true).toBool());
     libraries->setChecked(!m_libraries->isHidden());
 
+    m_seen = new QLabel(this);
+    m_seen->setObjectName("seen");
     m_kernel = new QLabel(this);
     m_words = new QLabel(this);
+    statusBar()->addPermanentWidget(m_seen);
     statusBar()->addPermanentWidget(m_kernel);
     statusBar()->addPermanentWidget(m_words);
+    // The NOTICE every LMS plugin has in its corner, in the same colours.
+    m_noticeButton = new QPushButton(tr("NOTICE"), this);
+    m_noticeButton->setObjectName("notice");
+    m_noticeButton->setCheckable(true);
+    m_noticeButton->setFocusPolicy(Qt::NoFocus);
+    m_noticeButton->setCursor(Qt::PointingHandCursor);
+    m_noticeButton->setStyleSheet("QPushButton { background: #99804d; color: black; border: 0; padding: 1px 7px; font-size: 8pt; }");
+    statusBar()->addPermanentWidget(m_noticeButton);
+    connect(m_noticeButton, &QPushButton::toggled, this, &MainWindow::showNotice);
     connect(m_editor->kernel(), &Kernel::stateChanged, this, [this](const QString &state) {
         m_kernel->setText(state == "busy" ? tr("Python: running…") : state == "idle" ? tr("Python: ready") : QString());
     });
@@ -920,6 +958,135 @@ void MainWindow::updateWords()
         m_words->setText(tr("%1 of %2 words").arg(locale.toString(count(c.selectedText())), locale.toString(total)));
     else
         m_words->setText(tr("%1 words").arg(locale.toString(total)));
+}
+
+// ---- code seen before (recall.h) -------------------------------------------------
+
+void MainWindow::learnFolder(const QString &folder)
+{
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString said;
+    m_recall.learn(folder, &said);
+    QApplication::restoreOverrideCursor();
+    statusBar()->showMessage(said, 8000);
+    updateSeen();
+}
+
+void MainWindow::learnAgain()
+{
+    m_recall.load();
+    QStringList folders;
+    for (const Recall::Folder &f : m_recall.folders())
+        folders.append(f.path);
+    if (folders.isEmpty()) {
+        statusBar()->showMessage(tr("No folder has been learned yet: Cell > Seen Before > Learn a Folder."), 6000);
+        return;
+    }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    for (const QString &folder : folders)
+        m_recall.learn(folder);     // one that is gone, or empty now, stays as it was learned
+    QApplication::restoreOverrideCursor();
+    statusBar()->showMessage(tr("Learned %n folder(s) again: %1 functions and cells.", nullptr, folders.size())
+                                 .arg(QLocale().toString(m_recall.places())), 8000);
+    updateSeen();
+}
+
+void MainWindow::fillForget()
+{
+    m_forget->clear();
+    m_recall.load();
+    for (const Recall::Folder &f : m_recall.folders()) {
+        const QString path = f.path;
+        m_forget->addAction(tr("%1  (%2 functions and cells, learned %3)")
+                                .arg(QDir::toNativeSeparators(path), QLocale().toString(f.units.size()),
+                                     QLocale().toString(f.when, QLocale::ShortFormat)),
+                            this, [this, path] {
+                                m_recall.forget(path);
+                                statusBar()->showMessage(tr("Forgot %1.").arg(QFileInfo(path).fileName()), 5000);
+                                updateSeen();
+                            });
+    }
+    if (m_forget->isEmpty())
+        m_forget->addAction(tr("No folder has been learned"))->setEnabled(false);
+}
+
+// The cell the cursor is in: said at the foot of the window if two columns or more know it.
+void MainWindow::updateSeen()
+{
+    QString text, tip;
+    const QTextBlock head = cellHead(m_editor->textCursor().block());
+    if (head.isValid() && m_seenOn->isChecked()) {
+        QString info, code;
+        cellSource(head, &info, &code);
+        m_recall.load();
+        if (!m_recall.folders().isEmpty() && !code.trimmed().isEmpty()) {
+            const Recall::Answer a = m_recall.where(code, langName(info), m_path);
+            if (a.sure) {
+                const QString file = QFileInfo(a.file).fileName();
+                text = a.name.isEmpty() ? tr("Seen before: %1, line %2").arg(file).arg(a.line)
+                                        : tr("Seen before: %1 in %2, line %3").arg(a.name, file).arg(a.line);
+                if (a.alike)
+                    text += tr(" (and %n more like it)", nullptr, a.alike);
+                tip = tr("%1\n%2 of %3 columns stand by it: %4.")
+                          .arg(QDir::toNativeSeparators(a.folder + "/" + a.file)).arg(a.agree).arg(a.of).arg(a.columns.join(", "));
+            }
+        }
+    }
+    m_seen->setText(text);
+    m_seen->setToolTip(tip);
+}
+
+// ---- NOTICE ---------------------------------------------------------------------
+
+namespace {
+
+// Over the page until it is clicked (or NOTICE is, again).
+class Notice : public QLabel
+{
+public:
+    Notice(QWidget *over, std::function<void()> clicked) : QLabel(over), m_clicked(std::move(clicked))
+    {
+        setTextFormat(Qt::RichText);
+        setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        setWordWrap(true);
+        setStyleSheet("QLabel { background: rgba(13, 13, 13, 242); padding: 28px; }");
+        setText(MainWindow::tr(
+            "<p style='color:#e6cc80; font-size:15pt; font-weight:bold'>NOTICE: THEY ARE TRYING TO STEAL YOUR COMPUTER</p>"
+            "<p style='color:#b3b3b3; font-size:12pt'>The algorithms in our favorite software are decades old. "
+            "A mathematical model is a truth about the world, not a copyrightable product. "
+            "You do not have to stay a slave to subscription software. Install Linux. "
+            "Build your own tools. Believe in yourself.</p>"
+            "<p style='color:#80b3ff; font-size:12pt'>github.com/LMSBAND &nbsp;|&nbsp; instagram.com/LMSSKABAND</p>"));
+        over->installEventFilter(this);
+        setGeometry(over->rect());
+    }
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (o == parent() && e->type() == QEvent::Resize)
+            setGeometry(parentWidget()->rect());
+        return QLabel::eventFilter(o, e);
+    }
+    void mousePressEvent(QMouseEvent *) override { m_clicked(); }
+
+private:
+    std::function<void()> m_clicked;
+};
+
+}  // namespace
+
+void MainWindow::showNotice(bool on)
+{
+    if (on && !m_notice) {
+        m_notice = new Notice(centralWidget(), [this] { m_noticeButton->setChecked(false); });
+        m_notice->setObjectName("noticeText");
+    }
+    if (m_notice) {
+        m_notice->setVisible(on);
+        if (on)
+            m_notice->raise();
+    }
 }
 
 // ---- files --------------------------------------------------------------------

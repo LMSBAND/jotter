@@ -1,6 +1,8 @@
 // The window around the page: menus, toolbar, find bar, files.
 #pragma once
 
+#include "recall.h"
+
 #include <QMainWindow>
 #include <QSettings>
 #include <QTimer>
@@ -13,6 +15,7 @@ class QLineEdit;
 class QLocalServer;
 class QMenu;
 class QProcess;
+class QPushButton;
 class QTreeWidget;
 
 namespace jot {
@@ -31,6 +34,7 @@ public:
     void welcome(bool always);          // the welcome tour (data/welcome.md): once for each version, or whenever asked
     void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
     static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
+    void learnFolder(const QString &folder);    // Cell > Seen Before > Learn a Folder, once it is known which (see recall.h)
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -84,6 +88,10 @@ private:
     bool openEnvironment(QString *text, bool mayForget);
     void checkForUpdates();
     void loadLibraries();
+    void learnAgain();
+    void fillForget();
+    void updateSeen();
+    void showNotice(bool on);
 
     QString recoveryFile() const;
     void writeRecovery();
@@ -109,7 +117,13 @@ private:
     QSettings m_settings;
     QString m_envPassword;              // of the environment variables, once it was given in this window
     bool m_envAsked = false;            // ...or was asked for when a cell ran, and not given
-    QTimer m_recoveryTimer, m_wordTimer;
+    QTimer m_recoveryTimer, m_wordTimer, m_seenTimer;
+    Recall m_recall;                    // code seen before: the folders that were learned
+    QLabel *m_seen = nullptr;           // where the cursor's cell was seen, at the foot of the window
+    QAction *m_seenOn = nullptr;
+    QMenu *m_forget = nullptr;
+    QPushButton *m_noticeButton = nullptr;
+    QWidget *m_notice = nullptr;        // what NOTICE shows, over the page
     QWidget *m_findBar = nullptr;
     QDockWidget *m_shortcuts = nullptr, *m_libraries = nullptr;
     QTreeWidget *m_libraryList = nullptr;

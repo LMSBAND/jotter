@@ -14,6 +14,7 @@
 #include "render.h"
 #include "storyboard.h"
 #include "meme.h"
+#include "recall.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -34,6 +35,7 @@
 #include <QFontInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
@@ -3448,6 +3450,390 @@ static void test_history()
     ed->document()->setModified(false);             // (nothing to ask about when the window closes)
 }
 
+// ---- code seen before ----------------------------------------------------------------
+
+// The same code with every name that is not the language's own turned into
+// gibberish (the same name always into the same), and its comments gone.
+static QString nameless(const QString &text, const QString &comment)
+{
+    static const QSet<QString> own = QString(
+        "False None True and as assert async await break case class continue def del elif else except "
+        "finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield "
+        "func var const extends signal static void null true false self enum export onready preload setget tool "
+        "function local instance loop this end then do repeat until nil").split(' ').toSet();
+    static const QRegularExpression name(R"(\b[A-Za-z_]\w*\b)");
+    QStringList out;
+    for (const QString &line : text.split('\n')) {
+        QString l, rest = line;
+        for (;;) {
+            const QRegularExpressionMatch m = name.match(rest);
+            if (!m.hasMatch())
+                break;
+            const QString w = m.captured(0);
+            l += rest.left(m.capturedStart(0))
+                 + (own.contains(w) ? w : "q" + QString::fromLatin1(QCryptographicHash::hash(w.toUtf8(), QCryptographicHash::Md5).toHex().left(6)));
+            rest = rest.mid(m.capturedEnd(0));
+        }
+        l += rest;
+        l = l.section(comment, 0, 0);
+        while (!l.isEmpty() && l.back().isSpace())
+            l.chop(1);
+        if (!l.trimmed().isEmpty())
+            out << l;
+    }
+    return out.join('\n');
+}
+
+// JOTTER_RECALL_TRY=folder:folder...: how often code taken from those folders is
+// put back where it came from, as written and with every name changed; and how
+// often code from one folder is taken for something in the others.
+static void tryRecall(const QStringList &folders)
+{
+    QTemporaryDir tmp;
+    auto text = [](const QString &path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).replace("\r\n", "\n").split('\n') : QStringList();
+    };
+    auto comment = [](const QString &suffix) { return suffix == "lua" ? "--" : suffix.startsWith("jsfx") ? "//" : "#"; };
+    struct Paste { QString text, lang, folder, file; int line; };
+    auto pastes = [&](const Recall &from, int n, int trials, bool blind, std::mt19937 &rng) {
+        QVector<Paste> out;
+        for (int t = 0; t < trials * 30 && out.size() < trials; ++t) {
+            const Recall::Folder &folder = from.folders()[int(rng() % uint(from.folders().size()))];
+            const int i = int(rng() % uint(folder.units.size()));
+            if (i + n > folder.units.size() || folder.units[i + n - 1].file != folder.units[i].file)
+                continue;
+            const QString file = folder.files[folder.units[i].file], suffix = QFileInfo(file).suffix().toLower();
+            if (suffix == "md")
+                continue;
+            const QStringList lines = text(folder.path + "/" + file);
+            const Recall::Unit &last = folder.units[i + n - 1];
+            const int from_ = folder.units[i].line - 1, to = last.line - 1 + qRound(std::expm1(last.f[0]));
+            QString paste = QStringList(lines.mid(from_, to - from_)).join('\n');
+            if (blind)
+                paste = nameless(paste, comment(suffix));
+            out.append({paste, suffix, folder.path, file, folder.units[i].line});
+        }
+        return out;
+    };
+    Recall all(tmp.path() + "/all.dat");
+    for (const QString &folder : folders) {
+        QString said;
+        all.learn(folder, &said);
+        std::printf("  %s\n", qPrintable(said));
+    }
+    std::printf("  %-22s %6s %12s %12s %10s %8s\n", "", "pastes", "sure+right", "sure+wrong", "not sure", "ms each");
+    for (bool blind : {false, true}) {
+        for (int n : {1, 2, 3, 5}) {
+            std::mt19937 rng(7);
+            const QVector<Paste> ps = pastes(all, n, 160, blind, rng);
+            int right = 0, wrong = 0, alike = 0;
+            QElapsedTimer timer;
+            timer.start();
+            QStringList misses;
+            QMap<QString, int> by;
+            for (const Paste &p : ps) {
+                const Recall::Answer a = all.where(p.text, p.lang);
+                const bool exact = a.folder == p.folder && a.file == p.file && a.line == p.line;
+                if (a.sure)
+                    ++by[(exact ? "right " : "wrong ") + a.columns.join("+")];
+                right += a.sure && exact;
+                wrong += a.sure && !exact;
+                alike += a.sure && !exact && a.alike > 0;
+                if (a.sure && !exact && misses.size() < 4)
+                    misses << QString("%1:%2 taken for %3:%4 %5 (%6 like it)").arg(p.file).arg(p.line).arg(a.file).arg(a.line).arg(a.name).arg(a.alike);
+            }
+            std::printf("  %-22s %6d %11.0f%% %11.0f%% %9.0f%% %8.1f   (%d of the wrong had others just like them)\n",
+                        qPrintable(QString("%1, %2 function%3").arg(blind ? "names changed" : "as written").arg(n).arg(n > 1 ? "s" : "")),
+                        ps.size(), 100.0 * right / ps.size(), 100.0 * wrong / ps.size(), 100.0 * (ps.size() - right - wrong) / ps.size(),
+                        double(timer.elapsed()) / ps.size(), alike);
+            for (const QString &m : misses)
+                std::printf("      %s\n", qPrintable(m));
+            for (auto it = by.begin(); it != by.end(); ++it)
+                std::printf("      %4d %s\n", it.value(), qPrintable(it.key()));
+        }
+    }
+    // code it has never seen: each folder against the others
+    for (int n : {1, 2, 3}) {
+        int asked = 0, sure = 0;
+        QStringList alarms;
+        QMap<QString, int> by;
+        for (const QString &stranger : folders) {
+            Recall others(tmp.path() + "/others.dat"), one(tmp.path() + "/one.dat");
+            QFile::remove(tmp.path() + "/others.dat");
+            QFile::remove(tmp.path() + "/one.dat");
+            for (const QString &folder : folders) {
+                if (folder != stranger)
+                    others.learn(folder);
+            }
+            if (!one.learn(stranger) || others.folders().isEmpty())
+                continue;
+            std::mt19937 rng(11);
+            for (const Paste &p : pastes(one, n, 120, false, rng)) {
+                const Recall::Answer a = others.where(p.text, p.lang);
+                ++asked;
+                sure += a.sure;
+                if (a.sure)
+                    ++by[a.columns.join("+")];
+                if (a.sure && alarms.size() < 6)
+                    alarms << QString("%1:%2 taken for %3:%4 %5 (%6 columns)").arg(p.file).arg(p.line).arg(a.file).arg(a.line).arg(a.name).arg(a.agree);
+            }
+        }
+        if (asked)
+            std::printf("  never seen, %d function%s: %d pastes, taken for something known %.1f%%\n", n, n > 1 ? "s" : "", asked, 100.0 * sure / asked);
+        for (const QString &m : alarms)
+            std::printf("      %s\n", qPrintable(m));
+        for (auto it = by.begin(); it != by.end(); ++it)
+            std::printf("      %4d %s\n", it.value(), qPrintable(it.key()));
+    }
+}
+
+static void test_recall()
+{
+    // reading functions out of code
+    const QString py =
+        "import os\n"
+        "\n"
+        "def area(width, height):\n"
+        "    \"\"\"The area.\n"
+        "at the margin\n"
+        "    \"\"\"\n"
+        "    if width < 0:\n"
+        "        return 0\n"
+        "    # a comment\n"
+        "    return width * height\n"
+        "\n"
+        "class Shape:\n"
+        "    def grow(\n"
+        "        self,\n"
+        "        by=(1, 2),\n"
+        "        *more,\n"
+        "    ) -> None:\n"
+        "        def inner(x):\n"
+        "            return x + by[0]\n"
+        "        self.size = inner(self.size)\n"
+        "\n"
+        "print(area(2, 3))\n";
+    QVector<Recall::Unit> units = Recall::read(py, "python", false);
+    CHECK_EQ(units.size(), 3);
+    if (units.size() == 3) {
+        CHECK_EQ(units[0].name, QString("area"));
+        CHECK_EQ(units[0].line, 3);
+        CHECK_EQ(qRound(std::expm1(units[0].f[0])), 8);         // through the string that goes to the margin, and the comment
+        CHECK_EQ(int(units[0].f[1]), 2);
+        CHECK_EQ(units[1].name, QString("grow"));
+        CHECK_EQ(units[1].line, 13);
+        CHECK_EQ(qRound(std::expm1(units[1].f[0])), 8);
+        CHECK_EQ(int(units[1].f[1]), 3);                        // self, by, *more
+        CHECK_EQ(units[2].name, QString("inner"));
+        CHECK_EQ(units[2].line, 18);
+        CHECK_EQ(qRound(std::expm1(units[2].f[0])), 2);
+    }
+    CHECK(Recall::read("x = 1\nprint(x)\n", "python", false).isEmpty());        // a file with no function has nothing
+    CHECK_EQ(Recall::read("x = 1\nprint(x)\n", "python", true).size(), 1);      // a cell with none is one thing
+    CHECK(Recall::read("\n  \n", "python", true).isEmpty());
+    const QString gd =
+        "extends Node\n"
+        "\n"
+        "func _kick(board, power):\n"
+        "\tif power > 2:\n"
+        "\t\tboard.flip()\n"
+        "\treturn power\n"
+        "\n"
+        "static func _land(board):\n"
+        "\tboard.settle()\n";
+    units = Recall::read(gd, "gd", false);
+    CHECK_EQ(units.size(), 2);
+    if (units.size() == 2) {
+        CHECK_EQ(units[0].name, QString("_kick"));
+        CHECK_EQ(int(units[0].f[1]), 2);
+        CHECK_EQ(units[1].name, QString("_land"));
+        CHECK_EQ(units[1].line, 8);
+    }
+    CHECK_EQ(Recall::read(gd, "", false).size(), 2);            // nobody said what it is in: it has GDScript's functions
+
+    // what does not read a word is the same when every name is changed
+    {
+        const Recall::Unit a = Recall::read(gd, "gd", false).value(0), b = Recall::read(nameless(gd, "#"), "gd", false).value(0);
+        bool edge = true, marks = true, vocab = true;
+        for (int i = 16; i < 25; ++i)
+            edge = edge && qFuzzyCompare(a.f[i] + 1, b.f[i] + 1);
+        for (int i = 25; i < 35; ++i)
+            marks = marks && qFuzzyCompare(a.f[i] + 1, b.f[i] + 1);
+        for (int i = 4; i < 8; ++i)
+            vocab = vocab && qFuzzyCompare(a.f[i] + 1, b.f[i] + 1);
+        CHECK(edge);
+        CHECK(marks);
+        CHECK(!vocab);
+    }
+
+    // a document's cells; what they printed is not code
+    const QString doc =
+        "# Notes\n"
+        "\n"
+        "```python\n"
+        "def twice(x):\n"
+        "    return 2 * x\n"
+        "```\n"
+        "```output\n"
+        "def not_code(): pass\n"
+        "```\n"
+        "\n"
+        "```sql\n"
+        "SELECT name, count(*) FROM plots\n"
+        "WHERE year > 1947 GROUP BY name;\n"
+        "```\n";
+    units = Recall::readDocument(doc);
+    CHECK_EQ(units.size(), 2);
+    if (units.size() == 2) {
+        CHECK_EQ(units[0].name, QString("twice"));
+        CHECK_EQ(units[0].line, 4);
+        CHECK_EQ(units[1].name, QString());
+        CHECK_EQ(units[1].line, 12);
+    }
+
+    // a folder learned, and code from it put back where it came from
+    QTemporaryDir dir;
+    auto write = [&](const QString &name, const QString &text) {
+        QDir(dir.path()).mkpath(QFileInfo(dir.path() + "/" + name).absolutePath());
+        QFile f(dir.path() + "/" + name);
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(text.toUtf8());
+    };
+    const QString skate =
+        "extends Node\n"
+        "\n"
+        "func _kickturn(board, power, lean):\n"
+        "\tvar turn = power * lean\n"
+        "\tif turn > 2.5:\n"
+        "\t\tboard.rotate_y(turn)\n"
+        "\t\tfor wheel in board.wheels:\n"
+        "\t\t\twheel.spin(turn * 0.5)\n"
+        "\treturn turn\n"
+        "\n"
+        "func _end_kick(board):\n"
+        "\tboard.settle()\n"
+        "\tboard.speed = max(board.speed - 1.0, 0.0)\n"
+        "\temit_signal(\"landed\", board.speed)\n"
+        "\n"
+        "func _revert(board, steps):\n"
+        "\twhile steps > 0:\n"
+        "\t\tboard.rotate_y(-0.25)\n"
+        "\t\tsteps -= 1\n"
+        "\tif board.speed < 0.1:\n"
+        "\t\tboard.stop()\n";
+    write("skate/game.gd", skate);
+    write("tools/areas.py", py);
+    write("notes/plots.md", doc);
+    write("node_modules/junk.py", "def junk(a, b, c):\n    return a\n");      // other people's: not read
+    write(".hidden/secret.py", "def secret(a):\n    return a\n");
+    const QString kept = dir.path() + "/kept.dat";
+    Recall recall(kept);
+    QString said;
+    CHECK(recall.learn(dir.path(), &said));
+    CHECK_EQ(recall.folders().size(), 1);
+    CHECK_EQ(recall.places(), 8);       // 3 in the game, 3 in areas.py, 2 cells
+    CHECK(said.contains("8 functions and cells in 3 files"));
+
+    const QString two = skate.section('\n', 10);        // _end_kick and _revert
+    Recall::Answer a = recall.where(two, "gdscript");
+    CHECK(a.sure);
+    CHECK_EQ(a.functions, 2);
+    CHECK_EQ(a.file, QString("skate/game.gd"));
+    CHECK_EQ(a.name, QString("_end_kick"));
+    CHECK_EQ(a.line, 11);
+    CHECK_EQ(a.agree, 5);
+    a = recall.where(nameless(two, "#"), "gdscript");   // every name changed: the columns that read no word still know it
+    CHECK(a.sure);
+    CHECK_EQ(a.file, QString("skate/game.gd"));
+    CHECK_EQ(a.line, 11);
+    CHECK(a.columns.contains("edge") && a.columns.contains("marks"));
+    CHECK(!a.columns.contains("vocab"));
+    a = recall.where("    def grow(\n        self,\n        by=(1, 2),\n        *more,\n    ) -> None:\n        def inner(x):\n"
+                     "            return x + by[0]\n        self.size = inner(self.size)\n", "python");    // pasted with its indentation
+    CHECK(a.sure);
+    CHECK_EQ(a.name, QString("grow"));
+    a = recall.where("SELECT name, count(*) FROM plots\nWHERE year > 1947 GROUP BY name;\n", "sql");
+    CHECK(a.sure);
+    CHECK_EQ(a.file, QString("notes/plots.md"));
+    CHECK_EQ(a.line, 12);
+    a = recall.where("SELECT name, count(*) FROM plots\nWHERE year > 1947 GROUP BY name;\n", "sql", dir.path() + "/notes/plots.md");
+    CHECK(!a.sure);                     // the document it is in does not count
+    a = recall.where("func _draw_hud(canvas, score, lives, time_left, combo):\n\tcanvas.clear()\n\tfor i in range(lives):\n"
+                     "\t\tcanvas.icon(i * 18, 4)\n\tcanvas.text(str(score), 200, 4)\n\tif combo > 1:\n\t\tcanvas.text(\"x\" + str(combo), 260, 4)\n"
+                     "\tcanvas.bar(time_left / 60.0)\n", "gdscript");
+    CHECK(!a.sure);                     // never seen
+    CHECK(!recall.where("", "python").sure);
+
+    // kept, for the next time and for other windows
+    Recall again(kept);
+    CHECK(again.load());
+    CHECK_EQ(again.places(), 8);
+    CHECK(again.where(two, "gdscript").sure);
+    CHECK(!again.load());               // nothing new in the file
+    write("skate/more.gd", "func _ollie(board, pop):\n\tboard.lift(pop)\n\tboard.level()\n");
+    CHECK(recall.learn(dir.path()));    // learned again: by hand, never on its own
+    CHECK_EQ(recall.places(), 9);
+    CHECK(again.load());
+    CHECK_EQ(again.places(), 9);
+    again.forget(dir.path());
+    CHECK_EQ(again.places(), 0);
+    CHECK(recall.load());
+    CHECK(!recall.where(two, "gdscript").sure);
+    QTemporaryDir empty;
+    CHECK(!recall.learn(empty.path(), &said));
+    CHECK(said.startsWith("Nothing to learn"));
+
+    // in the window: the cell the cursor is in, said at the foot; and NOTICE
+    {
+        QFile::remove(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/seen-before.dat");
+        MainWindow w;
+        w.resize(1100, 800);
+        w.show();
+        CHECK(QTest::qWaitForWindowExposed(&w));
+        auto *ed = w.findChild<Editor *>();
+        auto *seen = w.findChild<QLabel *>("seen");
+        CHECK(seen != nullptr);
+        ed->loadMarkdown("Some words.\n\n```gdscript\n" + two + "```\n\nMore words.\n");
+        QTextCursor c = ed->textCursor();
+        c.setPosition(ed->document()->findBlockByNumber(2).position());
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK_EQ(seen->text(), QString());              // nothing has been learned
+        w.learnFolder(dir.path());
+        CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
+        CHECK(seen->toolTip().contains("5 of 5 columns"));
+        c.movePosition(QTextCursor::Start);
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK_EQ(seen->text(), QString());              // not in a cell
+        c.setPosition(ed->document()->findBlockByNumber(3).position());
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK(seen->text().startsWith("Seen before: _end_kick"));
+
+        auto *notice = w.findChild<QPushButton *>("notice");
+        CHECK(notice != nullptr);
+        CHECK(w.findChild<QLabel *>("noticeText") == nullptr);
+        notice->click();
+        auto *over = w.findChild<QLabel *>("noticeText");
+        CHECK(over != nullptr && over->isVisible());
+        CHECK(over && over->text().contains("THEY ARE TRYING TO STEAL YOUR COMPUTER"));
+        CHECK(over && over->size() == w.centralWidget()->size());
+        if (over)
+            QTest::mouseClick(over, Qt::LeftButton);    // a click on it puts it away
+        CHECK(over && !over->isVisible());
+        CHECK(!notice->isChecked());
+        ed->document()->setModified(false);
+        Recall(QString()).forget(dir.path());
+    }
+
+    const QString tryThese = qEnvironmentVariable("JOTTER_RECALL_TRY");
+    if (!tryThese.isEmpty())
+        tryRecall(tryThese.split(':', Qt::SkipEmptyParts));
+}
+
+
 int main(int argc, char **argv)
 {
     QTemporaryDir home;         // tests never touch the real settings, caches or recovery files
@@ -3504,6 +3890,7 @@ int main(int argc, char **argv)
         {"storyboard", test_storyboard},
         {"history", test_history},
         {"file_cells", test_file_cells},
+        {"recall", test_recall},
     };
     int ran = 0;
     for (const auto &t : tests) {
