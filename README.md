@@ -173,6 +173,18 @@ another machine wants `ssh host sudo -S command`, or `ssh -tt host sudo
 command`. Cancel there stops the cell. Stop takes down the cell's command and
 everything it started.
 
+A running cell's output is a terminal of a kind: what it prints shows as it
+comes, and what is typed there goes to the cell. Click the output (Jotter puts
+the cursor there itself when the cell stops to wait for something, if it was
+in the cell), type, and press Enter to send the line; Backspace takes back what
+has not been sent, Ctrl+D says nothing more is coming, Ctrl+. stops the cell. A
+password being asked for shows as dots. In a Python cell this is `input()`
+and `getpass()`; anything else reads it as its input (a terminal, on Linux and
+the Mac, so `ssh -t` and `sudo` work as they do in one). When the cell ends,
+what it printed, with what was typed, is its output as usual, and all of it is
+one step for Undo. Programs that draw on the whole screen (`vim`, `top`) are not
+for a cell.
+
 On Windows, `python` in a bash or PowerShell cell is the Python Jotter ships
 with when the only other one is the Microsoft Store's "install Python" stub.
 bash takes `\` for an escape, so write Windows paths there as `C:/Users/...`

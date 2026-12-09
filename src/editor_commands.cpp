@@ -818,6 +818,9 @@ void Editor::runNext()
         m_running = ref;
         m_isRunning = true;
         m_stopped = false;
+        m_typed.clear();
+        m_liveSteps = -1;       // (its output is an undo step of its own)
+        m_touched = false;
         const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
         m_kernel->run(info, code, cwd, m_store.writeDir(),
                       [this](const QVector<Kernel::Item> &items, bool ok) { finishRun(items, ok); });
@@ -829,10 +832,17 @@ void Editor::runNext()
 void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
 {
     const QTextBlock head = headOf(m_running);
+    const bool typing = inRunningOutput(textCursor());
+    m_live->stop();
     m_isRunning = false;
     m_running = RunRef();
-    if (head.isValid())
+    m_typed.clear();
+    if (head.isValid()) {
         setOutputs(head, items);
+        if (typing)
+            toOutputEnd(head);
+    }
+    m_liveSteps = -1;
     // Like a notebook, an error stops the cells queued behind it. Not after
     // Stop: that emptied the queue already, and what was queued since is new.
     if (!ok && !m_stopped)
@@ -841,8 +851,11 @@ void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
     runNext();
 }
 
-// Replace whatever the cell printed last time with what it printed now.
-void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &items)
+// Replace whatever the cell printed last time with what it printed now. What
+// is the same is left as it is: output that is still coming (live) mostly
+// adds to the end. The output of one run, from its first line to its last, is
+// one undo step, unless something else was edited in between.
+void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &items, bool live)
 {
     QTextDocument *doc = document();
     QScrollBar *bar = verticalScrollBar();
@@ -855,31 +868,66 @@ void Editor::setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &ite
     const QTextCursor user = textCursor();
     const int userPos = user.position(), userAnchor = user.anchor();
 
-    QTextCursor c(doc);
-    c.beginEditBlock();
-    QTextBlock first, last;
-    if (cellOutputs(head, &first, &last)) {
-        c.setPosition(tailEnd);
-        c.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
-        c.removeSelectedText();
-        c.setBlockFormat(tailFormat);       // an empty last code line would otherwise become output
-        c.setBlockCharFormat(tailChar);
-    }
-    c.setPosition(tailEnd);
+    struct Line { QString text; bool error, image; };
+    QVector<Line> want;
     for (const Kernel::Item &item : items) {
         if (item.type == Kernel::Item::Image) {
-            m_store.noteCreated(item.text);
-            c.insertBlock(blockFmt(Output), QTextCharFormat());
-            c.insertText(QString(QChar::ObjectReplacementCharacter), figureFmt("asset:" + item.text));
+            want.append({item.text, false, true});
             continue;
         }
-        const QTextBlockFormat fmt = blockFmt(Output, 0, QString(), item.type == Kernel::Item::Error);
-        for (const QString &line : cleanOutput(item.text)) {
-            c.insertBlock(fmt, QTextCharFormat());
-            c.insertText(line, QTextCharFormat());
+        for (const QString &line : cleanOutput(item.text))
+            want.append({line, item.type == Kernel::Item::Error, false});
+    }
+    QVector<QTextBlock> have;
+    QTextBlock first, last;
+    if (cellOutputs(head, &first, &last)) {
+        for (QTextBlock b = first; b.isValid(); b = b.next()) {
+            have.append(b);
+            if (b == last)
+                break;
+        }
+    }
+    auto same = [this](const QTextBlock &b, const Line &line) {
+        const QString object(QChar::ObjectReplacementCharacter);
+        if (line.image)
+            return b.text() == object && formatAt(b.position()).stringProperty(PSrc) == "asset:" + line.text;
+        return b.text() == line.text && b.blockFormat().boolProperty(PErr) == line.error && !b.text().contains(object);
+    };
+    int keep = 0;
+    while (keep < have.size() && keep < want.size() && same(have[keep], want[keep]))
+        ++keep;
+    if (keep == have.size() && keep == want.size())
+        return;         // as it is already
+
+    const int at = keep == 0 ? tailEnd : have[keep - 1].position() + have[keep - 1].length() - 1;
+    QTextCursor c(doc);
+    if (m_liveSteps >= 0 && doc->availableUndoSteps() == m_liveSteps)
+        c.joinPreviousEditBlock();
+    else
+        c.beginEditBlock();
+    if (keep < have.size()) {
+        c.setPosition(at);
+        c.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+        if (keep == 0) {
+            c.setBlockFormat(tailFormat);       // an empty last code line would otherwise become output
+            c.setBlockCharFormat(tailChar);
+        }
+    }
+    c.setPosition(at);
+    for (int i = keep; i < want.size(); ++i) {
+        const Line &line = want[i];
+        if (line.image) {
+            m_store.noteCreated(line.text);
+            c.insertBlock(blockFmt(Output), QTextCharFormat());
+            c.insertText(QString(QChar::ObjectReplacementCharacter), figureFmt("asset:" + line.text));
+        } else {
+            c.insertBlock(blockFmt(Output, 0, QString(), line.error), QTextCharFormat());
+            c.insertText(line.text, QTextCharFormat());
         }
     }
     c.endEditBlock();
+    m_liveSteps = live ? doc->availableUndoSteps() : -1;
 
     // Output arriving must not move the cursor someone is typing with...
     QTextCursor now = textCursor();

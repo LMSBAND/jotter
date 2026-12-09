@@ -655,19 +655,25 @@ static void test_kernel()
     });
     const QString ask = "stty -echo; printf 'pass \\033[1mword\\033[0m: '; read x; stty echo; echo; echo \"got $x\"; "
                         "[ -t 1 ] || echo piped";
-    run(shell, ask);                // nobody to ask: the read finds no input
+    // without the window for it, the password is typed into the cell's output (Kernel::type), unseen
+    auto byHand = QObject::connect(&k, &Kernel::waiting, [&] {
+        if (k.canType() && k.typingSecret())
+            k.type("by hand");
+    });
+    run(shell, ask);
     CHECK(wait(base + 1));
+    QObject::disconnect(byHand);
     k.setPasswordPrompt(true);
     run(shell, ask);
     run(shell, "printf 'again: ' > /dev/tty; stty -echo; read x; echo \"$x\"");
     run(shell, "printf 'Go on? [Y/n] '; read x; echo \"got $x\"");      // a question that is not a secret: the echo stays on
     CHECK(wait(base + 4));
     k.setPasswordPrompt(false);
-    CHECK(text(base).contains("got \n") && asked.size() == 3);
+    CHECK(text(base).contains("got by hand\n") && !text(base).contains("by hand\ngot") && asked.size() == 3);
     CHECK_EQ(asked.value(0), QString("pass word:"));
     CHECK(text(base + 1).endsWith("got s3 cret\npiped\n"));
     CHECK_EQ(asked.value(1), QString("again:"));
-    CHECK_EQ(text(base + 2), QString("s3 cret\n"));     // what it wrote to the terminal was the question, not output
+    CHECK_EQ(text(base + 2), QString("again: s3 cret\n"));     // what it wrote to its terminal shows, as in a terminal; the password does not
     CHECK_EQ(asked.value(2), QString("Go on? [Y/n]"));
     CHECK(text(base + 3).endsWith("got s3 cret\n"));
     results.remove(base, results.size() - base);
@@ -703,6 +709,51 @@ static void test_kernel()
         results.remove(base, results.size() - base);
     }
 #endif
+
+    // typed into a running cell: its input, shown in its output as a terminal shows it
+    {
+        int waits = 0, live = 0;
+        auto waited = QObject::connect(&k, &Kernel::waiting, [&] { ++waits; });
+        auto printing = QObject::connect(&k, &Kernel::printed, [&] { ++live; });
+        auto until = [&](const std::function<bool()> &done) {
+            QElapsedTimer t;
+            t.start();
+            while (!done() && t.elapsed() < 20000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return done();
+        };
+        run("python", "name = input('Name? ')\nsecret = __import__('getpass').getpass('Pin: ')\nprint('hi', name, len(secret))");
+        CHECK(until([&] { return k.canType(); }));
+        CHECK(waits >= 1 && !k.typingSecret());
+        CHECK(k.output().value(0).text.endsWith("Name? "));     // what it asked shows before it is answered
+        k.type("Bob");
+        CHECK(until([&] { return k.canType() && k.typingSecret(); }));
+        k.type("1234");
+        CHECK(wait(base + 1));
+        CHECK_EQ(text(base), QString("Name? Bob\nPin: \nhi Bob 4\n"));
+        run("python", "try:\n    input()\nexcept EOFError:\n    print('eof')");
+        CHECK(until([&] { return k.canType(); }));
+        k.endInput();                                           // Ctrl+D
+        CHECK(wait(base + 2));
+        CHECK(text(base + 1).endsWith("eof\n"));
+        if (Kernel::canRun("bash")) {
+            run("bash", "echo first; read -r x; echo \"got $x\"");
+            CHECK(until([&] { return k.canType() && k.output().value(0).text.contains("first"); }));     // shown while it waits
+            k.type("typed in");
+            CHECK(wait(base + 3));
+            CHECK_EQ(text(base + 2), QString("first\ntyped in\ngot typed in\n"));
+            run("bash", "cat; echo done");                      // to the end of its input
+            CHECK(until([&] { return k.canType(); }));
+            k.type("line");
+            k.endInput();
+            CHECK(wait(base + 4));
+            CHECK_EQ(text(base + 3), QString("line\nline\ndone\n"));
+        }
+        CHECK(live > 0);
+        QObject::disconnect(waited);
+        QObject::disconnect(printing);
+        results.remove(base, results.size() - base);
+    }
 
     // a cell that prints \x1e (the start of the kernel's own records) gets it as text, and finishes;
     // `!` at the start of a line that continues a statement is Python, not a shell command
@@ -944,6 +995,45 @@ static void test_welcome()
         CHECK(!w.findChild<Editor *>()->toPlainText().contains("my own line"));
         w.close();
     }
+}
+
+// A running cell's output is where its input is typed, as in a terminal: what
+// it asks shows as it is asked, Enter sends the line, and the answer and what
+// follows it become the cell's output, one undo step.
+static void test_terminal()
+{
+    auto until = [](const std::function<bool()> &done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    Typist t;
+    const QString cell = "```python\nname = input('Name? ')\nprint('hi', name)\n```\n";
+    t.ed.loadMarkdown(cell);
+    QTextCursor c(t.ed.document());
+    t.ed.setTextCursor(c);
+    t.ed.runCell(false);
+    CHECK(until([&] { return t.md().contains("```output\nName? \n```"); }));
+    CHECK(until([&] { return kindOf(t.ed.textCursor().block()) == Output; }));      // the cursor is where the answer goes
+    QTest::keyClicks(&t.ed, "Bobx");
+    QTest::keyClick(&t.ed, Qt::Key_Backspace);                  // (not sent yet: it can be taken back)
+    CHECK(t.md().contains("```output\nName? Bob\n```"));
+    QTest::keyClick(&t.ed, Qt::Key_Return);
+    CHECK(until([&] { return !t.ed.cellBusy(); }));
+    CHECK_EQ(t.md(), cell + "\n```output\nName? Bob\nhi Bob\n```\n");
+    t.ed.undoStep();                                            // the run's output, all of it, is one step
+    CHECK_EQ(t.md(), cell);
+
+    // once it is not running, its output is protected again, as before
+    t.ed.runCell(false);
+    CHECK(until([&] { return t.md().contains("Name? \n```"); }));
+    t.ed.interrupt();
+    CHECK(until([&] { return !t.ed.cellBusy(); }));
+    const QString stopped = t.md();
+    QTest::keyClicks(&t.ed, "zz");
+    CHECK_EQ(t.md(), stopped);
 }
 
 // Insert > Meme: the words drawn on the picture, or above it.
@@ -3152,6 +3242,7 @@ int main(int argc, char **argv)
         {"editor_output", test_editor_output},
         {"meme", test_meme},
         {"welcome", test_welcome},
+        {"terminal", test_terminal},
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},

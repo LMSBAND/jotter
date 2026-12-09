@@ -162,6 +162,10 @@ private:
     void typeKey(QKeyEvent *e);
     bool handleEnter(QTextCursor &c);
     bool guardOutput(QKeyEvent *e, QTextCursor &c);   // a key that would edit what a cell printed: eaten
+    bool terminalKey(QKeyEvent *e);                 // a key typed into a running cell's output: the cell's input
+    bool inRunningOutput(const QTextCursor &c) const;
+    void showLive();                                // the running cell's output as it is so far, with what is being typed
+    void toOutputEnd(const QTextBlock &head);
     bool handleBackspace(QTextCursor &c);
     bool handleDelete(QTextCursor &c);
     void handleTab(QTextCursor &c, bool back);
@@ -201,7 +205,7 @@ private:
     bool enqueue(const QTextBlock &head);           // false: it cannot run here (it is not queued)
     void runNext();
     void finishRun(const QVector<Kernel::Item> &items, bool ok);
-    void setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &items);
+    void setOutputs(const QTextBlock &head, const QVector<Kernel::Item> &items, bool live = false);
     void foldCell(QTextCursor &c, int start);
     void paintUnder(QPainter &p, const QRectF &clip, int firstVisibleY);
 
@@ -233,6 +237,10 @@ private:
     RunRef m_running;
     bool m_isRunning = false;
     bool m_stopped = false;                         // Stop was pressed: the cell that ends now does not empty the queue
+    QString m_typed;                                // typed into the running cell, not yet sent (Enter sends it)
+    QTimer *m_live = nullptr;                       // output arriving is shown at most this often
+    int m_liveSteps = -1;                           // the undo depth after the running cell's last output: the next joins it
+    bool m_touched = false;                         // keys pressed elsewhere since the cell started: the cursor is left where it is
     QString m_lastLang = QStringLiteral("python");
     QCompleter *m_completer = nullptr;
     QStringListModel *m_offered = nullptr;

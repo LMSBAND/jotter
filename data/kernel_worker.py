@@ -10,12 +10,15 @@ uses the standard library only.
              {"op": "chdir", "path": "/path"}
              {"op": "env", "set": {"NAME": "value"}, "unset": ["NAME"]}
              {"op": "interrupt"}        (Windows; elsewhere Jotter sends SIGINT)
+             {"op": "input", "text": "..."}  a line typed in, for input() or getpass()
+             {"op": "input", "eof": true}    Ctrl+D: nothing more is coming
   stdout   whatever the cell prints (stderr is merged in by the parent),
            interleaved with control records of the form  \\x1e<token>{json}\\n
            (the token is JOTTER_KERNEL_TOKEN, from Jotter):
              {"type": "image", "name": "out-<hash>.png"}   written into figdir
              {"type": "error", "text": "traceback…"}
              {"type": "done", "id": n, "ok": bool}
+             {"type": "input", "secret": bool}           the cell waits for a line
 """
 import ast
 import hashlib
@@ -419,7 +422,12 @@ class WindowsInbox:
         self.lines.put("")                  # Jotter has gone
 
     def readline(self):
-        return self.lines.get()
+        import queue
+        while True:     # (in short waits: Stop's KeyboardInterrupt can only land between them)
+            try:
+                return self.lines.get(timeout=0.1)
+            except queue.Empty:
+                pass
 
     def start(self):
         with self.lock:
@@ -439,8 +447,50 @@ class WindowsInbox:
                 pass
 
 
+_readline = None     # (main's) the next line from Jotter
+
+
+def apply(req):
+    """The requests that are not a cell, whenever they come."""
+    op = req.get("op")
+    if op == "chdir":
+        try:
+            os.chdir(req.get("path", "."))
+        except OSError:
+            pass
+    elif op == "env":
+        for name in req.get("unset") or []:
+            os.environ.pop(name, None)
+        os.environ.update(req.get("set") or {})
+
+
+def ask(prompt="", secret=False):
+    """input() and getpass() in a cell: the line is typed into the cell's
+    output in Jotter, which sends it here. What is typed shows after the
+    prompt, as in a terminal; a password does not."""
+    sys.stdout.write(str(prompt))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    send(type="input", secret=bool(secret))
+    while True:
+        line = _readline()
+        if not line:
+            raise EOFError
+        req = parse(line)
+        if req.get("op") == "input":
+            break
+        apply(req)
+    if req.get("eof"):
+        sys.stdout.write("\n")
+        raise EOFError
+    text = str(req.get("text", ""))
+    sys.stdout.write(("" if secret else text) + "\n")
+    sys.stdout.flush()
+    return text
+
+
 def main():
-    global FIGDIR
+    global FIGDIR, _readline
     # Keep the control channel to ourselves: the cell sees an empty stdin.
     ctrl = os.fdopen(os.dup(0), "r", encoding="utf-8")
     null = os.open(os.devnull, os.O_RDONLY)
@@ -452,6 +502,11 @@ def main():
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(newline="\n")    # print() ends lines the same way everywhere
     readline = inbox.readline if inbox else ctrl.readline
+    _readline = readline
+    import builtins
+    import getpass
+    builtins.input = lambda prompt="": ask(prompt)
+    getpass.getpass = lambda prompt="Password: ", stream=None: ask(prompt, secret=True)
 
     here = os.path.normcase(os.path.dirname(os.path.abspath(__file__)))
     sys.path[:] = [""] + [p for p in sys.path if p and os.path.normcase(os.path.abspath(p)) != here]
@@ -488,15 +543,8 @@ def main():
                 ok = False
                 send(type="error", text="KeyboardInterrupt")
             send(type="done", id=req.get("id"), ok=ok)
-        elif op == "chdir":
-            try:
-                os.chdir(req.get("path", "."))
-            except OSError:
-                pass
-        elif op == "env":
-            for name in req.get("unset") or []:
-                os.environ.pop(name, None)
-            os.environ.update(req.get("set") or {})
+        else:
+            apply(req)
 
 
 if __name__ == "__main__":

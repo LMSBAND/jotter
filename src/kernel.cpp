@@ -347,6 +347,24 @@ void Kernel::Job::add(const QString &s, Item::Type type)
 
 QString Kernel::askpassProgram;
 
+namespace {
+// Bytes as far as the last whole UTF-8 character: the rest may be halfway
+// through arriving.
+QByteArray wholeCharacters(const QByteArray &bytes)
+{
+    int i = bytes.size() - 1, back = 0;
+    while (i >= 0 && back < 4 && (uchar(bytes[i]) & 0xC0) == 0x80) {
+        --i;
+        ++back;
+    }
+    if (i < 0)
+        return bytes;
+    const uchar lead = uchar(bytes[i]);
+    const int need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    return need > back + 1 ? bytes.left(i) : bytes;
+}
+}  // namespace
+
 Kernel::Kernel(QObject *parent) : QObject(parent)
 {
     m_token = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
@@ -504,6 +522,110 @@ void Kernel::run(const QString &info, const QString &code, const QString &cwd, c
     pump();
 }
 
+QVector<Kernel::Item> Kernel::output() const
+{
+    if (!m_job)
+        return {};
+    QVector<Item> items = m_job->items;
+    if (m_once && !m_onceOut.isEmpty()) {
+        const QString text = decodeOutput(wholeCharacters(m_onceOut));
+        if (!items.isEmpty() && items.last().type == Item::Text)
+            items.last().text += text;
+        else
+            items.append(Item{Item::Text, text});
+    }
+    return items;
+}
+
+bool Kernel::canType() const
+{
+    if (!m_job)
+        return false;
+    if (m_pyWaiting)
+        return true;
+    return m_once && m_once->state() == QProcess::Running && (m_tty >= 0 || m_inputOpen);
+}
+
+bool Kernel::typingSecret() const
+{
+    if (m_pyWaiting)
+        return m_pySecret;
+    if (!m_once)
+        return false;
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        struct termios t;
+        return ::tcgetattr(m_tty, &t) == 0 && !(t.c_lflag & ECHO) && (t.c_lflag & ICANON);
+    }
+#endif
+    static const QRegularExpression escapes(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
+    return asksSecret(decodeOutput(m_said).remove(escapes).remove('\r').section('\n', -1).trimmed());
+}
+
+void Kernel::type(const QString &line)
+{
+    if (m_pyWaiting) {
+        m_pyWaiting = false;
+        send({{"op", "input"}, {"text", line}});
+        return;
+    }
+    if (!canType())
+        return;
+    m_askedAt = m_waitedAt = m_printed;     // (it is answered: not asked about again)
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        const QByteArray bytes = line.toUtf8() + '\n';
+        if (::write(m_tty, bytes.constData(), size_t(bytes.size())) < 0)
+            return;
+        drainTerminal();        // its echo, if it echoes: what a terminal shows of what was typed
+        return;
+    }
+#endif
+    if (!typingSecret()) {      // nothing echoes here: Jotter does, as a terminal would
+        m_onceOut += line.toUtf8() + '\n';
+        emit printed();
+    }
+    m_once->write(line.toLocal8Bit() + '\n');
+}
+
+void Kernel::endInput()
+{
+    if (m_pyWaiting) {
+        m_pyWaiting = false;
+        send({{"op", "input"}, {"eof", true}});
+        return;
+    }
+    if (!canType())
+        return;
+#ifndef Q_OS_WIN
+    if (m_tty >= 0) {
+        const char eof = 4;     // Ctrl+D, as a terminal sends it
+        if (::write(m_tty, &eof, 1) < 0)
+            return;
+        return;
+    }
+#endif
+    m_once->closeWriteChannel();
+    m_inputOpen = false;
+}
+
+// What has been written to the cell's terminal (what it echoed of the typing,
+// a question a tool put to /dev/tty): part of what it printed, as in a terminal.
+void Kernel::drainTerminal()
+{
+#ifndef Q_OS_WIN
+    if (m_tty < 0)
+        return;
+    const QByteArray said = readTerminal(m_tty);
+    if (said.isEmpty())
+        return;
+    m_said = (m_said + said).right(400);
+    m_printed += said.size();
+    m_onceOut += said;
+    emit printed();
+#endif
+}
+
 void Kernel::interrupt()
 {
     qDeleteAll(m_queue);
@@ -578,6 +700,7 @@ void Kernel::finish(bool ok)
 {
     Job *job = m_job;
     m_job = nullptr;
+    m_pyWaiting = false;
     if (!job)
         return;
     if (!job->tmp.isEmpty())
@@ -666,8 +789,10 @@ void Kernel::readPython()
         return;
     m_buf += m_py->readAllStandardOutput();
     auto text = [this](const QByteArray &bytes) {
-        if (m_job)
+        if (m_job) {
             m_job->add(m_decoder->toUnicode(bytes));
+            emit printed();
+        }
     };
     const QByteArray lead = kMark + m_token;
     int from = 0;           // where to look for the next mark: what is before it is the cell's
@@ -703,6 +828,11 @@ void Kernel::readPython()
             m_job->items.append(Item{Item::Image, msg.value("name").toString()});
         } else if (type == "error") {
             m_job->add(msg.value("text").toString(), Item::Error);
+        } else if (type == "input") {           // input() or getpass(): it waits for a line
+            m_pyWaiting = true;
+            m_pySecret = msg.value("secret").toBool();
+            emit printed();
+            emit waiting();
         } else if (type == "done" && msg.value("id").toInt() == m_seq) {
             finish(msg.value("ok").toBool());
             if (!m_py)
@@ -762,15 +892,18 @@ void Kernel::runOnce(Job *job)
     m_asking = false;
     m_askedAt = -1;
     m_stopping = false;
+    m_waitedAt = -1;
     m_inputOpen = false;
+    // Its input is a terminal (or, on Windows, a pipe kept open): what is
+    // typed into the running cell goes there. See output().
 #ifndef Q_OS_WIN
-    if (m_passwordPrompt) {
+    {
         auto *t = new TerminalProcess(this);
         m_tty = t->master();
         p = t;
     }
 #else
-    m_inputOpen = m_passwordPrompt;
+    m_inputOpen = true;
 #endif
     if (!p)
         p = new GroupProcess(this);
@@ -779,10 +912,12 @@ void Kernel::runOnce(Job *job)
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
         if (p != m_once)
             return;
-        const QByteArray printed = p->readAllStandardOutput();
-        m_onceOut += printed;
-        m_said = (m_said + printed).right(400);
-        m_printed += printed.size();
+        drainTerminal();        // (first: what it echoed came before what it printed after)
+        const QByteArray more = p->readAllStandardOutput();
+        m_onceOut += more;
+        m_said = (m_said + more).right(400);
+        m_printed += more.size();
+        emit printed();
     });
     p->setWorkingDirectory(cwd);
     QProcessEnvironment env = cellEnvironment(QProcessEnvironment::systemEnvironment());
@@ -807,6 +942,7 @@ void Kernel::runOnce(Job *job)
     connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p, out, name, code](int exit, QProcess::ExitStatus status) {
         if (p != m_once)
             return;
+        drainTerminal();
         m_once = nullptr;
         m_asking = false;
         p->deleteLater();
@@ -881,13 +1017,7 @@ void Kernel::watchTerminal()
         m_watch.stop();
         return;
     }
-#ifndef Q_OS_WIN
-    if (m_tty >= 0) {
-        const QByteArray said = readTerminal(m_tty);
-        m_said = (m_said + said).right(400);
-        m_printed += said.size();
-    }
-#endif
+    drainTerminal();
     if (m_asking)
         return;
     static const QRegularExpression escapes(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
@@ -898,7 +1028,12 @@ void Kernel::watchTerminal()
         if (::tcgetattr(m_tty, &t) != 0 || (t.c_lflag & ECHO) || !(t.c_lflag & ICANON)) {
             m_hidden = 0;
         } else if (++m_hidden == 2) {
-            ask(seen.trimmed().section('\n', -1).trimmed(), true);
+            if (m_passwordPrompt)
+                ask(seen.trimmed().section('\n', -1).trimmed(), true);
+            else if (m_waitedAt != m_printed) {
+                m_waitedAt = m_printed;
+                emit waiting();
+            }
             return;
         }
     }
@@ -913,15 +1048,20 @@ void Kernel::watchTerminal()
     const QString line = seen.section('\n', -1).trimmed();     // the line it stopped on, not ended
     if (line.isEmpty())
         return;
-    if (asksSecret(line))
+    if (m_passwordPrompt && asksSecret(line))
         ask(line, true);
-    else if (asksQuestion(line))
+    else if (m_passwordPrompt && asksQuestion(line))
         ask(line, false);
+    else if (m_waitedAt != m_printed) {
+        m_waitedAt = m_printed;
+        emit waiting();
+    }
 }
 
 void Kernel::ask(const QString &prompt, bool secret)
 {
     m_asking = true;
+    m_askSecret = secret;
     emit passwordWanted(prompt, secret);
 }
 
@@ -939,8 +1079,13 @@ void Kernel::answerPassword(const QString &password)
         return;
     }
 #endif
-    if (m_inputOpen)
+    if (m_inputOpen) {
+        if (!m_askSecret) {         // the answer shows, as it would have in a terminal
+            m_onceOut += password.toUtf8() + '\n';
+            emit printed();
+        }
         m_once->write(line);
+    }
 }
 
 }  // namespace jot

@@ -68,6 +68,18 @@ public:
     // (as in the tests) leaves those variables alone.
     static QString askpassProgram;
 
+    // A running cell is a terminal of a kind: what it has printed so far is
+    // there to show as it comes (printed() says there is more), and a line
+    // typed is its input, as if typed into a terminal. A one-shot cell reads
+    // it from a terminal of its own (Linux, the Mac), which also echoes it,
+    // or from its standard input (Windows), where Jotter echoes it; a Python
+    // cell gets it from input() or getpass().
+    QVector<Item> output() const;                   // what the running cell has printed so far
+    bool canType() const;                           // it can be typed into
+    bool typingSecret() const;                      // what is typed now is a password: not to be shown
+    void type(const QString &line);                 // a line for it (without the newline)
+    void endInput();                                // Ctrl+D: nothing more is coming
+
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.
     void run(const QString &info, const QString &code, const QString &cwd, const QString &figdir, Done done);
@@ -84,6 +96,8 @@ signals:
     // The line the tool asked with, and whether what it wants is a secret
     // (a password) rather than, say, yes or no. answerPassword() or interrupt().
     void passwordWanted(const QString &prompt, bool secret);
+    void printed();                                 // the running cell printed more (see output())
+    void waiting();                                 // it stopped on a line it did not end: it may be waiting for an answer
 
 private:
     struct Job {
@@ -103,6 +117,7 @@ private:
     void readPython();
     void watchTerminal();
     void ask(const QString &prompt, bool secret);
+    void drainTerminal();
     QProcessEnvironment cellEnvironment(QProcessEnvironment env) const;
 
     QString m_state = QStringLiteral("off");
@@ -124,6 +139,10 @@ private:
     bool m_asking = false;          // a question is with the user; the answer is awaited
     qint64 m_askedAt = -1;          // m_printed when the last answer went in: the same question is not asked twice
     bool m_stopping = false;        // Stop was asked for the one-shot process
+    bool m_askSecret = false;       // what is being asked is a password
+    qint64 m_waitedAt = -1;         // m_printed when waiting() was last said: not again for the same line
+    bool m_pyWaiting = false;       // the Python cell is in input() (or getpass(), m_pySecret)
+    bool m_pySecret = false;
     QByteArray m_token;             // what follows \x1e in the kernel's control records, so that a cell printing \x1e is not taken for one
     QTimer m_watch;
     QByteArray m_buf;

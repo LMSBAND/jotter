@@ -12,6 +12,7 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 - [ ] **Pictures**: right-click one for Picture Size, Copy Picture and Save Picture As (JPG or PNG)
 - [ ] **Output stays put**: Backspace stops at a cell's output instead of eating it
 - [ ] **Stop means stop**: Ctrl+. ends everything a cell started, not just the cell
+- [ ] **Type into a running cell**: its output works like a terminal, for `input()`, `ssh -t`, prompts of every kind
 - [ ] **Questions and passwords** a cell asks (ssh, git, sudo, `read -p`) come up in a window
 - [ ] **Environment variables** are offered as you type, written the way the cell's language reads them
 - [ ] **Updates** are checked against the release's checksums before they install
@@ -136,9 +137,30 @@ python -c "import sys; print('Python', sys.version.split()[0])"
 
 - [ ] It printed a Python version, not an offer from the Microsoft Store
 
+## Typing into a running cell
+
+A running cell's output works like a terminal: what it prints shows as it comes, and you can type into it. Run this one; the cursor goes to its output. Type your name and press **Enter**.
+
+```python
+name = input("What's your name? ")
+pin = __import__("getpass").getpass("And a PIN (it shows as dots): ")
+print(f"Hi {name}, your PIN has {len(pin)} digits")
+```
+
+- [ ] The answer went in, and the PIN showed as dots
+
+Backspace takes back what is not sent yet, **Ctrl+D** says there is no more, Ctrl+. stops the cell. When it ends, what it printed and what you typed are its output.
+
+```bash
+echo "Type lines for me to count, then Ctrl+D"
+wc -l
+```
+
+- [ ] It counted the lines after Ctrl+D
+
 ## Questions and passwords
 
-When a cell asks something and waits, Jotter puts the question in a window. Run this and answer it.
+When a cell asks for a password or yes or no, Jotter can also put the question in a window. Run this and answer it.
 
 ```bash
 read -p "Deploy now? [y/N] " answer

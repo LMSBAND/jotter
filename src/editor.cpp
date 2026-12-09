@@ -86,6 +86,28 @@ Editor::Editor(QWidget *parent) : QTextEdit(parent), theme(Theme::systemIsDark()
         viewport()->update();
         emit cellsChanged();
     });
+    // A running cell's output shows as it comes, and can be typed into (terminalKey).
+    m_live = new QTimer(this);
+    m_live->setSingleShot(true);
+    m_live->setInterval(40);
+    connect(m_live, &QTimer::timeout, this, &Editor::showLive);
+    connect(m_kernel, &Kernel::printed, this, [this] {
+        if (!m_live->isActive())
+            m_live->start();
+    });
+    connect(m_kernel, &Kernel::waiting, this, [this] {
+        showLive();
+        const QTextBlock head = m_isRunning ? headOf(m_running) : QTextBlock();
+        if (!head.isValid() || !m_kernel->canType())
+            return;
+        // Waiting on an answer: where it is typed, if the cursor is still in the cell that was run.
+        const QTextCursor c = textCursor();
+        if (!m_touched && !c.hasSelection() && cellHead(c.block()) == head)
+            toOutputEnd(head);
+        emit status(inRunningOutput(textCursor())
+                        ? tr("The cell is waiting for input: type here and press Enter (Ctrl+D: no more input, Ctrl+.: stop).")
+                        : tr("A cell is waiting for input: click its output to type the answer."));
+    });
     connect(MathRenderer::instance(), &MathRenderer::changed, this, [this] {
         m_mathImages.clear();       // a formula finished typesetting: its size is now known
         document()->markContentsDirty(0, document()->characterCount());
@@ -825,6 +847,10 @@ void Editor::typeKey(QKeyEvent *e)
         replay(false, e->isAutoRepeat());
         return;
     }
+    if (terminalKey(e))
+        return;
+    if (m_isRunning)
+        m_touched = true;
     const int key = e->key();
     const Qt::KeyboardModifiers mods = e->modifiers() & ~Qt::KeypadModifier;
     QTextCursor c = textCursor();
@@ -1321,6 +1347,81 @@ bool Editor::scriptTab(QTextCursor &c, bool back)
         setTextCursor(c);
     }
     return true;
+}
+
+// While a cell runs, its output is a terminal of a kind: what is typed there
+// is shown at the end of it and goes to the cell when Enter is pressed (see
+// Kernel::type). Backspace takes back what has not been sent; Ctrl+D says no
+// more is coming. A password being asked for shows as dots.
+bool Editor::inRunningOutput(const QTextCursor &c) const
+{
+    if (!m_isRunning || c.hasSelection())
+        return false;
+    const QTextBlock head = headOf(m_running);
+    QTextBlock first, last;
+    if (!head.isValid() || !cellOutputs(head, &first, &last))
+        return false;
+    const int n = c.block().blockNumber();
+    return n >= first.blockNumber() && n <= last.blockNumber();
+}
+
+bool Editor::terminalKey(QKeyEvent *e)
+{
+    if (!m_kernel->canType() || !inRunningOutput(textCursor()))
+        return false;
+    const int key = e->key();
+    const Qt::KeyboardModifiers mods = e->modifiers() & ~Qt::KeypadModifier;
+    const QString text = e->text();
+    if (key == Qt::Key_D && mods == Qt::ControlModifier) {
+        m_typed.clear();
+        m_kernel->endInput();
+    } else if ((key == Qt::Key_Return || key == Qt::Key_Enter) && mods == Qt::NoModifier) {
+        const QString line = m_typed;
+        m_typed.clear();
+        m_kernel->type(line);
+    } else if (key == Qt::Key_Backspace && (mods == Qt::NoModifier || mods == Qt::ShiftModifier)) {
+        m_typed.chop(1);
+    } else if (!text.isEmpty() && text.at(0).isPrint() && !(mods & (Qt::ControlModifier | Qt::AltModifier))) {
+        m_typed += text;
+    } else {
+        return false;
+    }
+    showLive();
+    return true;
+}
+
+void Editor::showLive()
+{
+    if (!m_isRunning)
+        return;
+    const QTextBlock head = headOf(m_running);
+    if (!head.isValid())
+        return;
+    QVector<Kernel::Item> items = m_kernel->output();
+    if (!m_typed.isEmpty() && m_kernel->canType()) {
+        const QString shown = m_kernel->typingSecret() ? QString(m_typed.size(), QChar(0x2022)) : m_typed;
+        if (!items.isEmpty() && items.last().type != Kernel::Item::Image)
+            items.last().text += shown;
+        else
+            items.append(Kernel::Item{Kernel::Item::Text, shown});
+    }
+    if (items.isEmpty())
+        return;         // nothing yet: what it printed last time stays until there is
+    const bool typing = inRunningOutput(textCursor());
+    setOutputs(head, items, true);
+    if (typing)
+        toOutputEnd(head);
+}
+
+void Editor::toOutputEnd(const QTextBlock &head)
+{
+    QTextBlock last;
+    if (!cellOutputs(head, nullptr, &last))
+        return;
+    QTextCursor c(document());
+    c.setPosition(last.position() + last.length() - 1);
+    setTextCursor(c);
+    ensureCursorVisible();
 }
 
 // What a cell printed is changed by running the cell again (or clearing it),
@@ -1999,6 +2100,17 @@ void Editor::pasteMarkdownText(const QString &markdown, bool importImages, const
 void Editor::insertFromMimeData(const QMimeData *source)
 {
     QTextCursor c = textCursor();
+    if (m_kernel->canType() && inRunningOutput(c) && source->hasText()) {
+        // into the running cell's input: each line that is ended goes, the last waits for Enter
+        QStringList lines = source->text().replace("\r\n", "\n").split('\n');
+        m_typed += lines.takeFirst();
+        for (const QString &line : qAsConst(lines)) {
+            m_kernel->type(m_typed);
+            m_typed = line;
+        }
+        showLive();
+        return;
+    }
     if (kindOf(c.block()) == Output && kindOf(document()->findBlock(c.selectionStart())) == Output) {
         paragraphBelow();       // not into what a cell printed (see guardOutput): on a line of its own below the cell
         c = textCursor();
