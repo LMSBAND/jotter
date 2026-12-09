@@ -38,7 +38,7 @@ const int kMost = 24;           // functions of a text that are read: more say n
 const qint64 kLongest = 2 * 1024 * 1024;    // a file longer than this is not code somebody wrote
 
 // ---- languages ----------------------------------------------------------------
-enum Lang { NoLang, Py, Gd, Lua, Jsfx };
+enum Lang { NoLang, Py, Gd, Lua, Jsfx, Cpp, Sh, R };
 
 Lang whichLang(const QString &lang)
 {
@@ -51,6 +51,13 @@ Lang whichLang(const QString &lang)
         return Lua;
     if (l == "jsfx" || l == "jsfx-inc" || l == "eel" || l == "eel2")
         return Jsfx;
+    static const QSet<QString> cpp = {"cpp", "c++", "cxx", "cc", "c", "h", "hpp", "hh", "hxx"};
+    if (cpp.contains(l))
+        return Cpp;
+    if (l == "bash" || l == "sh" || l == "zsh" || l == "shell")
+        return Sh;
+    if (l == "r")
+        return R;
     return NoLang;
 }
 
@@ -59,7 +66,7 @@ QString commentOf(const QString &lang, Lang which)
 {
     if (which == Lua)
         return "--";
-    if (which == Jsfx)
+    if (which == Jsfx || which == Cpp)
         return "//";
     if (which != NoLang)
         return "#";
@@ -77,32 +84,17 @@ const QRegularExpression &headOf(Lang which)
     return which == Py ? py : which == Gd ? gd : which == Lua ? lua : jsfx;
 }
 
-// A text whose language nobody named: whichever function syntax it has most of.
-Lang guess(const QStringList &lines)
-{
-    Lang best = NoLang;
-    int most = 0;
-    for (Lang which : {Py, Gd, Lua, Jsfx}) {
-        int n = 0;
-        for (const QString &l : lines)
-            n += headOf(which).match(l).hasMatch();
-        if (n > most) {
-            most = n;
-            best = which;
-        }
-    }
-    return best;
-}
-
 // ---- reading functions out of a text --------------------------------------------
 struct Found {
     QString name;
     int line = 1;
     QStringList body;       // its lines, the first being its head
     int arity = 0, depth = 0;
+    bool dots = false;      // a dot in its name is part of the name (R), not what parts it from its owner
 };
 
 bool blank(const QString &line) { return line.trimmed().isEmpty(); }
+bool wordChar(QChar ch) { return ch.isLetterOrNumber() || ch == '_'; }
 
 int leading(const QString &line)
 {
@@ -299,9 +291,427 @@ QVector<Found> byHead(const QStringList &lines, Lang which)
     return out;
 }
 
-// ---- what the columns read of one -----------------------------------------------
-bool wordChar(QChar ch) { return ch.isLetterOrNumber() || ch == '_'; }
+// ---- C and C++ ---------------------------------------------------------------------
+// Past what is not code at t[i]: a comment, a string, a line for the
+// preprocessor. i itself, if what is there is code.
+int pastNonCode(const QString &t, int i)
+{
+    const int n = t.size();
+    const QChar ch = t[i];
+    if (ch == '/' && i + 1 < n && t[i + 1] == '/') {
+        const int e = t.indexOf('\n', i);
+        return e < 0 ? n : e;
+    }
+    if (ch == '/' && i + 1 < n && t[i + 1] == '*') {
+        const int e = t.indexOf("*/", i + 2);
+        return e < 0 ? n : e + 2;
+    }
+    if (ch == '"') {
+        int w = i;      // R"x(...)x": to its own end, whatever is in it
+        while (w > 0 && wordChar(t[w - 1]))
+            --w;
+        static const QSet<QString> raw = {"R", "LR", "uR", "UR", "u8R"};
+        if (raw.contains(t.mid(w, i - w))) {
+            const int open = t.indexOf('(', i);
+            if (open > 0 && open - i <= 17) {
+                const QString close = ")" + t.mid(i + 1, open - i - 1) + "\"";
+                const int e = t.indexOf(close, open);
+                return e < 0 ? n : e + close.size();
+            }
+        }
+        int p = i + 1;
+        for (; p < n && t[p] != '"' && t[p] != '\n'; ++p) {
+            if (t[p] == '\\')
+                ++p;
+        }
+        return p < n && t[p] == '"' ? p + 1 : qMin(p, n);
+    }
+    if (ch == '\'' && !(i > 0 && wordChar(t[i - 1]))) {     // (1'000'000 is a number)
+        int p = i + 1;
+        for (; p < n && t[p] != '\'' && t[p] != '\n'; ++p) {
+            if (t[p] == '\\')
+                ++p;
+        }
+        return p < n && t[p] == '\'' ? p + 1 : i;
+    }
+    if (ch == '#') {
+        int b = i - 1;
+        while (b >= 0 && (t[b] == ' ' || t[b] == '\t'))
+            --b;
+        if (b < 0 || t[b] == '\n') {
+            for (int e = i;;) {
+                e = t.indexOf('\n', e);
+                if (e < 0)
+                    return n;
+                if (t[e - 1] != '\\')
+                    return e;
+                ++e;        // the line goes on
+            }
+        }
+    }
+    return i;
+}
 
+// Where the brace opened at t[i] is closed (t.size(): nowhere). A brace that
+// begins a line no further in than `indent` closes it whatever was counted:
+// an #if and its #else may each open one that is closed once.
+int closingBrace(const QString &t, int i, int indent = -1)
+{
+    int depth = 0;
+    bool first = false;     // nothing but space on this line so far
+    int width = 0;
+    for (int p = i; p < t.size();) {
+        const QChar ch = t[p];
+        if (ch == '\n') {
+            first = true;
+            width = 0;
+            ++p;
+            continue;
+        }
+        if (first && (ch == ' ' || ch == '\t')) {
+            width += ch == '\t' ? 4 - width % 4 : 1;
+            ++p;
+            continue;
+        }
+        const int after = pastNonCode(t, p);
+        if (after > p) {
+            first = false;
+            p = after;
+            continue;
+        }
+        if (ch == '{')
+            ++depth;
+        else if (ch == '}' && (--depth == 0 || (first && width <= indent)))
+            return p;
+        first = false;
+        ++p;
+    }
+    return t.size();
+}
+
+// What a brace opens, going by what stands before it.
+enum Braced { Function, Scope, Values };
+
+Braced bracedBy(const QString &stmt, QString *name, int *arity)
+{
+    // the statement with what its brackets hold taken out
+    QString s;
+    QVector<QPair<int, int>> groups;        // where in stmt each of them was
+    int depth = 0, open = 0;
+    for (int i = 0; i < stmt.size(); ++i) {
+        const QChar ch = stmt[i];
+        if (ch == '(') {
+            if (depth++ == 0) {
+                open = i + 1;
+                s += '(';
+            }
+        }
+        else if (ch == ')') {
+            if (depth > 0 && --depth == 0) {
+                groups.append({open, i});
+                s += ')';
+            }
+        }
+        else if (depth == 0)
+            s += ch;
+    }
+    s = s.trimmed();
+    if (depth > 0 || s.endsWith('='))
+        return Values;
+    // A name, its arguments, and nothing after them that a function's head
+    // does not have: const and the like, `-> type`, a constructor's `: a(1), b{2}`.
+    static const QRegularExpression head(
+        R"(^.*?(?<![\w:~])(?!(?:if|for|while|switch|catch|return|sizeof|decltype|alignas|alignof|defined|else|do|new|delete|throw|requires|static_assert|__attribute__|__declspec)\b))"
+        R"((?<name>(?:[A-Za-z_]\w*(?:<[^<>()]*>)?\s*::\s*)*~?\s*(?:operator\s*(?:\(\)|\[\]|[^\w\s()\x22\x27]+|\s+[\w:<>*&\s]+?)|[A-Za-z_]\w*))\s*\(\)\s*)"
+        R"((?:(?:noexcept\s*\(\)|throw\s*\(\)|(?:const|volatile|noexcept|override|final|mutable|try)\b|&&?)\s*)*)"
+        R"((?:->\s*(?:[^:{};]|::)*?)?)"
+        R"((?<init>:\s*(?:[\w:<>.]+\s*(?:\(\)|\{\})\s*,\s*)*[\w:<>.]+\s*(?:\(\)|\{\})?)?\s*$)",
+        QRegularExpression::DotMatchesEverythingOption);
+    const QRegularExpressionMatch m = head.match(s);
+    if (m.hasMatch()) {
+        if (!m.captured("init").isEmpty() && (wordChar(s.back()) || s.back() == '>'))
+            return Values;      // `: m_size{`: what one of its members starts as
+        *name = m.captured("name").remove(QRegularExpression(R"(\s+)"));
+        const QPair<int, int> args = groups.value(s.left(m.capturedEnd("name")).count('('));
+        *arity = 0;
+        QString entry;
+        int in = 0;
+        auto push = [&] {
+            const QString t = entry.trimmed();
+            *arity += !t.isEmpty() && !(t == "void" && *arity == 0);
+            entry.clear();
+        };
+        for (int i = args.first; i < args.second; ++i) {
+            const QChar ch = stmt[i];
+            if (ch == '(' || ch == '[' || ch == '{' || ch == '<')
+                ++in;
+            else if (ch == ')' || ch == ']' || ch == '}' || ch == '>')
+                --in;
+            if (ch == ',' && in == 0)
+                push();
+            else
+                entry += ch;
+        }
+        push();
+        return Function;
+    }
+    static const QRegularExpression scope(R"(\b(?:namespace|class|struct|union|enum)\b|^extern\b)");
+    return scope.match(s).hasMatch() ? Scope : Values;
+}
+
+// C and C++: a name, its arguments in brackets, and a body in braces, to where
+// those are closed. Looked for wherever functions are written: in the file
+// itself, a namespace, a class. What is in a function's own braces is its own.
+QVector<Found> cpp(const QStringList &lines)
+{
+    const QString t = lines.join('\n');
+    QVector<int> starts = {0};
+    for (int i = 0; i < t.size(); ++i) {
+        if (t[i] == '\n')
+            starts.append(i + 1);
+    }
+    auto lineOf = [&](int at) { return int(std::upper_bound(starts.begin(), starts.end(), at) - starts.begin()) - 1; };
+    static const QRegularExpression access(R"((?:^|\s)(?:public|private|protected|signals|Q_SIGNALS)(?:\s+(?:slots|Q_SLOTS))?\s*$)");
+
+    QVector<Found> out;
+    QString stmt;           // the statement so far: no comments, strings emptied, braces that hold values as {}
+    int began = -1, paren = 0;
+    auto fresh = [&] {
+        stmt.clear();
+        began = -1;
+        paren = 0;
+    };
+    for (int i = 0; i < t.size();) {
+        const int after = pastNonCode(t, i);
+        if (after > i) {
+            stmt += t[i] == '"' ? QStringLiteral("\"\"") : t[i] == '\'' ? QStringLiteral("''") : QStringLiteral(" ");
+            i = after;
+            continue;
+        }
+        const QChar ch = t[i];
+        if (ch == '{') {
+            QString name;
+            int arity = 0;
+            const Braced what = paren > 0 ? Values : bracedBy(stmt, &name, &arity);
+            if (what == Scope) {
+                fresh();
+                ++i;
+                continue;
+            }
+            if (what == Function) {
+                const int first = lineOf(began);
+                const int close = closingBrace(t, i, indentWidth(lines[first], 4));
+                Found r;
+                r.name = name;
+                r.arity = arity;
+                r.line = first + 1;
+                r.body = lines.mid(first, lineOf(qMin(close, t.size() - 1)) - first + 1);
+                r.depth = indentDepth(r.body, 1);
+                out.append(r);
+                fresh();
+                i = close + 1;
+                continue;
+            }
+            i = closingBrace(t, i) + 1;
+            stmt += "{}";
+            int next = i;       // does the statement go on after them?
+            for (; next < t.size(); ++next) {
+                const int past = pastNonCode(t, next);
+                if (past > next)
+                    next = past - 1;
+                else if (!t[next].isSpace())
+                    break;
+            }
+            if (paren == 0 && !(next < t.size() && QStringLiteral(";,=.([{").contains(t[next])))
+                fresh();
+            continue;
+        }
+        if (ch == '}' || (ch == ';' && paren == 0)
+            || (ch == ':' && paren == 0 && !(i + 1 < t.size() && t[i + 1] == ':') && access.match(stmt).hasMatch())) {
+            fresh();
+            ++i;
+            continue;
+        }
+        if (ch == '(')
+            ++paren;
+        else if (ch == ')')
+            paren = qMax(0, paren - 1);
+        if (began < 0 && !ch.isSpace())
+            began = i;
+        stmt += ch;
+        ++i;
+    }
+    return out;
+}
+
+// ---- bash ----------------------------------------------------------------------------
+// `name() {` or `function name {`, to the } that stands where its head does.
+// It names no arguments: the furthest of $1 to $9 it reads is how many it has.
+QVector<Found> shell(const QStringList &lines)
+{
+    static const QRegularExpression head(
+        R"(^[ \t]*(?:function[ \t]+([A-Za-z_][\w:.-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\))[ \t]*(\{.*)?$)");
+    static const QRegularExpression argument(R"(\$\{?([1-9]))");
+    QVector<Found> out;
+    const int n = lines.size();
+    for (int i = 0; i < n; ++i) {
+        const QRegularExpressionMatch m = head.match(lines[i]);
+        if (!m.hasMatch())
+            continue;
+        int open = i;       // the line its brace is on
+        if (m.captured(3).isEmpty()) {
+            for (open = i + 1; open < n && blank(lines[open]); ++open) { }
+            if (open >= n || !lines[open].trimmed().startsWith('{'))
+                continue;
+        }
+        const int indent = indentWidth(lines[i], 8);
+        const QString first = lines[open].trimmed();
+        int end = -1;
+        if (first.endsWith('}') && first.count('{') == first.count('}'))
+            end = open;         // all of it on one line
+        for (int j = open + 1; end < 0 && j < n; ++j) {
+            if (lines[j].trimmed().startsWith('}') && indentWidth(lines[j], 8) <= indent)
+                end = j;
+        }
+        if (end < 0)
+            continue;
+        Found r;
+        r.name = m.captured(1).isEmpty() ? m.captured(2) : m.captured(1);
+        r.line = i + 1;
+        r.body = lines.mid(i, end - i + 1);
+        for (auto it = argument.globalMatch(r.body.join('\n')); it.hasNext();)
+            r.arity = qMax(r.arity, it.next().captured(1).toInt());
+        r.depth = indentDepth(r.body, 1);
+        out.append(r);
+        i = end;
+    }
+    return out;
+}
+
+// ---- R ---------------------------------------------------------------------------------
+// `name <- function(...)`, to where the braces it opens are closed; one
+// without braces is the line of what it comes to. As in Python, a function
+// made inside another is one of its own as well.
+QVector<Found> rlang(const QStringList &lines)
+{
+    static const QRegularExpression head(R"(^[ \t]*([A-Za-z.][\w.]*|`[^`]+`)[ \t]*(?:<<?-|=)[ \t]*function[ \t]*\()");
+    QVector<Found> out;
+    const int n = lines.size();
+    for (int i = 0; i < n; ++i) {
+        const QRegularExpressionMatch m = head.match(lines[i]);
+        if (!m.hasMatch())
+            continue;
+        Found r;
+        r.name = m.captured(1);
+        if (r.name.startsWith('`'))
+            r.name = r.name.mid(1, r.name.size() - 2);
+        r.line = i + 1;
+        r.dots = true;
+        enum { Arguments, After, Body } stage = Arguments;
+        int depth = 0, braces = 0, end = -1;
+        QChar quote;        // the string it is in, which may run over lines
+        QString entry;
+        auto push = [&] {
+            r.arity += !entry.trimmed().isEmpty();
+            entry.clear();
+        };
+        for (int j = i; j < n && end < 0; ++j) {
+            const QString &l = lines[j];
+            for (int p = j == i ? m.capturedEnd(0) - 1 : 0; p < l.size() && end < 0; ++p) {
+                const QChar ch = l[p];
+                if (!quote.isNull()) {
+                    if (ch == '\\')
+                        ++p;
+                    else if (ch == quote)
+                        quote = QChar();
+                    continue;
+                }
+                if (ch == '#')
+                    break;
+                if (stage == After) {       // the first thing after its arguments: a brace, or what it comes to
+                    if (ch.isSpace())
+                        continue;
+                    if (ch != '{') {
+                        end = j;
+                        break;
+                    }
+                    stage = Body;
+                    braces = 1;
+                    continue;
+                }
+                if (ch == '"' || ch == '\'' || ch == '`') {
+                    quote = ch;
+                    entry += ch;
+                }
+                else if (stage == Body) {
+                    if (ch == '{')
+                        ++braces;
+                    else if (ch == '}' && --braces == 0)
+                        end = j;
+                }
+                else if (ch == '(' || ch == '[' || ch == '{') {
+                    if (depth++ >= 1)
+                        entry += ch;
+                }
+                else if (ch == ')' || ch == ']' || ch == '}') {
+                    if (--depth == 0) {
+                        push();
+                        stage = After;
+                    }
+                    else
+                        entry += ch;
+                }
+                else if (ch == ',' && depth == 1)
+                    push();
+                else
+                    entry += ch;
+            }
+        }
+        if (end < 0)
+            continue;
+        r.body = lines.mid(i, end - i + 1);
+        r.depth = indentDepth(r.body, 1);
+        out.append(r);
+    }
+    return out;
+}
+
+// The functions of a text in a language whose functions are known.
+QVector<Found> functions(const QStringList &lines, Lang which)
+{
+    switch (which) {
+    case NoLang: return {};
+    case Py: return python(lines);
+    case Cpp: return cpp(lines);
+    case Sh: return shell(lines);
+    case R: return rlang(lines);
+    default: return byHead(lines, which);
+    }
+}
+
+// A text whose language nobody named: whichever has the most functions in it
+// (of two that have as many, the one named first here).
+Lang guess(const QStringList &lines)
+{
+    Lang best = NoLang;
+    int most = 0;
+    for (Lang which : {Py, Gd, Lua, Jsfx, Cpp, Sh, R}) {
+        int n = 0;
+        if (which == Cpp || which == Sh || which == R)
+            n = functions(lines, which).size();
+        else {
+            for (const QString &l : lines)
+                n += headOf(which).match(l).hasMatch();
+        }
+        if (n > most) {
+            most = n;
+            best = which;
+        }
+    }
+    return best;
+}
+
+// ---- what the columns read of one -----------------------------------------------
 // A word as a push on one of `dim` directions, one way or the other.
 void hashInto(float *v, int dim, const QString &word)
 {
@@ -341,10 +751,12 @@ Recall::Unit featurise(const Found &r, const QString &comment)
     f[3] = std::log1p(float(branches));
     u.has |= 1 << Recall::Shape;
 
-    // vocab: the words of its name (the part after the last dot)
+    // vocab: the words of its name (the part after the last dot or ::, which is its owner's)
     if (named) {
         static const QRegularExpression word(R"([A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+)");
-        QString name = r.name.section('.', -1);
+        QString name = r.name.section("::", -1);
+        if (!r.dots)
+            name = name.section('.', -1);
         name.replace('_', ' ');
         f = u.f + kAt[Recall::Vocab];
         for (auto it = word.globalMatch(name); it.hasNext();) {
@@ -461,7 +873,8 @@ void walk(const QDir &root, const QString &under, QStringList *files, int *seen)
 {
     static const QSet<QString> skip = {"venv", "env", "flyenv", "node_modules", "__pycache__", "site-packages", "dist", "build",
                                        "builds", "thirdparty", "third_party", "vendor", "deps", "archive"};
-    static const QSet<QString> read = {"py", "gd", "lua", "jsfx", "jsfx-inc", "md", "markdown"};
+    static const QSet<QString> read = {"py", "gd", "lua", "jsfx", "jsfx-inc", "md", "markdown",
+                                       "cpp", "cc", "cxx", "c", "h", "hpp", "hh", "hxx", "sh", "bash", "r"};
     const QDir dir(under.isEmpty() ? root.path() : root.filePath(under));
     const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo &e : entries) {
@@ -497,7 +910,7 @@ QVector<Recall::Unit> Recall::read(const QString &text, const QString &lang, boo
     Lang which = whichLang(lang);
     if (which == NoLang && lang.trimmed().isEmpty())
         which = guess(lines);
-    const QVector<Found> raws = which == Py ? python(lines) : which != NoLang ? byHead(lines, which) : QVector<Found>();
+    const QVector<Found> raws = functions(lines, which);
     const QString comment = commentOf(lang, which);
     QVector<Unit> out;
     for (const Found &r : raws)
@@ -883,8 +1296,10 @@ QString stampOf(const QString &code)
 
 int linesOf(const Recall::Unit &u) { return qRound(std::expm1(u.f[0])); }
 
-// The text of a function (and the count - 1 after it) as its file has it now, flush left.
-bool textOf(const QString &path, const QString &name, int count, QString *text)
+// The text of a function (and the count - 1 after it) as its file has it now,
+// flush left. Where the file has several of that name (C++ has), the one that
+// is `like`, or the most like it.
+bool textOf(const QString &path, const QString &name, int count, const QString &like, QString *text)
 {
     QFile f(path);
     if (QFileInfo(path).size() > kLongest || !f.open(QIODevice::ReadOnly))
@@ -895,6 +1310,10 @@ bool textOf(const QString &path, const QString &name, int count, QString *text)
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool document = suffix == "md" || suffix == "markdown";
     const QVector<Recall::Unit> units = document ? Recall::readDocument(all) : Recall::read(all, suffix, false);
+    const Recall::Unit liked = Recall::read(like, document ? QString() : suffix, true).value(0);
+    const QString stamp = stampOf(like);
+    float nearest = std::numeric_limits<float>::infinity();
+    bool found = false;
     for (int i = 0; i + count <= units.size(); ++i) {
         if (units[i].name != name)
             continue;
@@ -921,10 +1340,19 @@ bool textOf(const QString &path, const QString &name, int count, QString *text)
             for (QString &l : body)
                 l = l.mid(pad);
         }
-        *text = body.join('\n');
-        return true;
+        const QString one = body.join('\n');
+        float off = 0;
+        for (int d = 0; d < Recall::Width; ++d)
+            off += std::fabs(units[i].f[d] - liked.f[d]) / kTol[d];
+        if (stampOf(one) == stamp)
+            off = -1;
+        if (off < nearest) {
+            nearest = off;
+            *text = one;
+        }
+        found = true;
     }
-    return false;
+    return found;
 }
 
 }  // namespace
@@ -1007,7 +1435,7 @@ Recall::Fetched Recall::fetch(const QString &info, const QString &code, const QS
         for (const Folder &folder : m_folders) {
             const bool named = QFileInfo(folder.path).fileName() == l.folder;
             known = known || named;
-            if ((pass == 0 ? named : folder.files.contains(l.file)) && textOf(folder.path + "/" + l.file, l.name, l.count, &text)) {
+            if ((pass == 0 ? named : folder.files.contains(l.file)) && textOf(folder.path + "/" + l.file, l.name, l.count, code, &text)) {
                 in = folder.path;
                 break;
             }
@@ -1017,7 +1445,7 @@ Recall::Fetched Recall::fetch(const QString &info, const QString &code, const QS
     if (in.isEmpty()) {
         // by what it looks like: renamed, moved, or the folder is under another name here
         const Answer a = where(code, langName(info), notFile);
-        if (!a.sure || a.name.isEmpty() || !textOf(a.folder + "/" + a.file, a.name, l.count, &text))
+        if (!a.sure || a.name.isEmpty() || !textOf(a.folder + "/" + a.file, a.name, l.count, code, &text))
             return edited ? EditedHere : known ? Lost : NoFolder;
         in = a.folder;
         l.file = a.file;
@@ -1045,9 +1473,9 @@ bool Recall::link(const QString &info, const QString &code, const QString &notFi
     l.name = a.name;
     l.count = qMax(1, a.functions);
     QString text;
-    if (!textOf(a.folder + "/" + a.file, a.name, l.count, &text)) {
+    if (!textOf(a.folder + "/" + a.file, a.name, l.count, code, &text)) {
         l.count = 1;
-        if (!textOf(a.folder + "/" + a.file, a.name, 1, &text))
+        if (!textOf(a.folder + "/" + a.file, a.name, 1, code, &text))
             return false;       // the file is not as it was learned
     }
     l.repo = repoOf(a.folder);

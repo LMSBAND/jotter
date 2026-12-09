@@ -3654,6 +3654,153 @@ static void test_recall()
     }
     CHECK_EQ(Recall::read(gd, "", false).size(), 2);            // nobody said what it is in: it has GDScript's functions
 
+    // C++: a name, arguments and braces, wherever functions are written
+    const QString blocks =
+        "static QVector<QTextBlock> blocksOf(const QTextDocument &doc)\n"
+        "{\n"
+        "    QVector<QTextBlock> v;\n"
+        "    for (QTextBlock b = doc.firstBlock(); b.isValid(); b = b.next())\n"
+        "        v.append(b);\n"
+        "    return v;\n"
+        "}\n";
+    const QString cpp =
+        "#include <QVector>\n"
+        "#define TWICE(x) do { (x) *= 2; } while (0)\n"
+        "\n"
+        "namespace jot {\n"
+        "\n"
+        "struct Job {\n"
+        "    QString name = {};\n"
+        "    std::function<void(const QJsonArray &)> values = {};\n"
+        "    int size() const { return m_size; }\n"
+        "};\n"
+        "\n"
+        "static const int kDims[] = {4, 4, 8};\n"
+        "\n"
+        + blocks +
+        "\n"
+        "Kernel::Kernel(QObject *parent, int most)\n"
+        "    : QObject(parent), m_most{most}\n"
+        "{\n"
+        "    const QString s = \"} not the end {\";\n"
+        "    auto each = [this](int n) { return n + m_most; };\n"
+        "    if (s.size() > each('}'))\n"
+        "        restart();\n"
+        "}\n"
+        "\n"
+        "bool Kernel::evaluate(const QString &session,\n"
+        "                      const QStringList &exprs) const\n"
+        "{\n"
+        "#ifdef Q_OS_WIN\n"
+        "    if (session.isEmpty()) {\n"
+        "#else\n"
+        "    if (session.isNull()) {\n"
+        "#endif\n"
+        "        return false;\n"
+        "    }\n"
+        "    return !exprs.isEmpty();\n"
+        "}\n"
+        "\n"
+        "void later(int);\n"
+        "\n"
+        "bool operator==(const Job &a, const Job &b) { return a.name == b.name; }\n"
+        "\n"
+        "}  // namespace jot\n";
+    units = Recall::read(cpp, "cpp", false);
+    CHECK_EQ(units.size(), 5);
+    if (units.size() == 5) {
+        CHECK_EQ(units[0].name, QString("size"));               // written in its class
+        CHECK_EQ(units[0].line, 9);
+        CHECK_EQ(int(units[0].f[1]), 0);
+        CHECK_EQ(units[1].name, QString("blocksOf"));
+        CHECK_EQ(units[1].line, 14);
+        CHECK_EQ(qRound(std::expm1(units[1].f[0])), 7);
+        CHECK_EQ(int(units[1].f[1]), 1);
+        CHECK_EQ(units[2].name, QString("Kernel::Kernel"));     // through what its members start as, a brace in a string, a lambda
+        CHECK_EQ(units[2].line, 22);
+        CHECK_EQ(qRound(std::expm1(units[2].f[0])), 8);
+        CHECK_EQ(int(units[2].f[1]), 2);
+        CHECK_EQ(units[3].name, QString("Kernel::evaluate"));   // an #if and its #else each open a brace that is closed once
+        CHECK_EQ(units[3].line, 31);
+        CHECK_EQ(qRound(std::expm1(units[3].f[0])), 12);
+        CHECK_EQ(units[4].name, QString("operator=="));
+        CHECK_EQ(units[4].line, 46);
+        CHECK_EQ(int(units[4].f[1]), 2);
+    }
+    CHECK_EQ(Recall::read(cpp, "h", false).size(), 5);
+    CHECK_EQ(Recall::read(cpp, "", false).size(), 5);           // nobody said what it is in
+    CHECK(Recall::read("int x = 3;\nfor (int i = 0; i < x; ++i) {\n    x += i;\n}\n", "cpp", false).isEmpty());
+
+    // bash: to the brace that stands where the head does, and not the script after it
+    const QString sh =
+        "#!/bin/bash\n"
+        "set -e\n"
+        "\n"
+        "run() {\n"
+        "    docker run --rm \"$1\" sh -c \"${2}\"\n"
+        "}\n"
+        "\n"
+        "function build_all {\n"
+        "    for target in \"$@\"; do\n"
+        "        run jotter-build \"make $target\"\n"
+        "    done\n"
+        "}\n"
+        "\n"
+        "say() { echo \"== $1\"; }\n"
+        "\n"
+        "build_all jotter tests\n"
+        "say done\n";
+    units = Recall::read(sh, "sh", false);
+    CHECK_EQ(units.size(), 3);
+    if (units.size() == 3) {
+        CHECK_EQ(units[0].name, QString("run"));
+        CHECK_EQ(units[0].line, 4);
+        CHECK_EQ(qRound(std::expm1(units[0].f[0])), 3);
+        CHECK_EQ(int(units[0].f[1]), 2);                        // it reads $1 and $2
+        CHECK_EQ(units[1].name, QString("build_all"));
+        CHECK_EQ(qRound(std::expm1(units[1].f[0])), 5);
+        CHECK_EQ(units[2].name, QString("say"));
+        CHECK_EQ(units[2].line, 14);
+        CHECK_EQ(qRound(std::expm1(units[2].f[0])), 1);
+    }
+    CHECK_EQ(Recall::read(sh, "bash", false).size(), 3);
+    CHECK_EQ(Recall::read(sh, "", false).size(), 3);
+
+    // R: one made inside another is one of its own; one without braces is a line
+    const QString rcode =
+        "library(stats)\n"
+        "\n"
+        "to_json <- function(v, depth = 0L) {\n"
+        "    one <- function(x) {\n"
+        "        if (is.na(x)) \"null\" else paste0(\"{\", x, \"}\")\n"
+        "    }\n"
+        "    paste(vapply(v, one, \"\"), collapse = \",\")   # } not yet\n"
+        "}\n"
+        "\n"
+        "square = function(x) x^2\n"
+        "\n"
+        "lend.most <- function(names = c(\"a\", \"b\"),\n"
+        "                      ...) {\n"
+        "    names\n"
+        "}\n";
+    units = Recall::read(rcode, "r", false);
+    CHECK_EQ(units.size(), 4);
+    if (units.size() == 4) {
+        CHECK_EQ(units[0].name, QString("to_json"));
+        CHECK_EQ(units[0].line, 3);
+        CHECK_EQ(qRound(std::expm1(units[0].f[0])), 6);
+        CHECK_EQ(int(units[0].f[1]), 2);
+        CHECK_EQ(units[1].name, QString("one"));
+        CHECK_EQ(qRound(std::expm1(units[1].f[0])), 3);
+        CHECK_EQ(units[2].name, QString("square"));
+        CHECK_EQ(units[2].line, 10);
+        CHECK_EQ(qRound(std::expm1(units[2].f[0])), 1);
+        CHECK_EQ(units[3].name, QString("lend.most"));
+        CHECK_EQ(qRound(std::expm1(units[3].f[0])), 4);
+        CHECK_EQ(int(units[3].f[1]), 2);
+    }
+    CHECK_EQ(Recall::read(rcode, "", false).size(), 4);
+
     // what does not read a word is the same when every name is changed
     {
         const Recall::Unit a = Recall::read(gd, "gd", false).value(0), b = Recall::read(nameless(gd, "#"), "gd", false).value(0);
@@ -3785,6 +3932,74 @@ static void test_recall()
     QTemporaryDir empty;
     CHECK(!recall.learn(empty.path(), &said));
     CHECK(said.startsWith("Nothing to learn"));
+
+    // a folder of C++, bash and R
+    {
+        QTemporaryDir code;
+        auto put = [&](const QString &name, const QString &text) {
+            QDir().mkpath(QFileInfo(code.path() + "/" + name).absolutePath());
+            QFile f(code.path() + "/" + name);
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(text.toUtf8());
+        };
+        const QString one =
+            "void Job::add(const QString &text)\n"
+            "{\n"
+            "    if (!text.isEmpty())\n"
+            "        items.append(Item{Item::Text, text});\n"
+            "}\n";
+        const QString other =
+            "void Job::add(const QString &text, Item::Kind kind)\n"
+            "{\n"
+            "    for (const QString &line : text.split('\\n')) {\n"
+            "        if (kind == Item::Error || !line.isEmpty())\n"
+            "            items.append(Item{kind, line});\n"
+            "    }\n"
+            "    emit changed(items.size());\n"
+            "}\n";
+        put("work/src/kernel.cpp", cpp);
+        put("work/src/jobs.cpp", "#include \"jobs.h\"\n\n" + one + "\n" + other);
+        put("work/packaging/run.sh", sh);
+        put("work/data/worker.R", rcode);
+        put("work/build/moc_kernel.cpp", cpp);      // what was built is not what somebody wrote
+        Recall r(code.path() + "/kept.dat");
+        QString heard;
+        CHECK(r.learn(code.path() + "/work", &heard));
+        CHECK(heard.contains("14 functions and cells in 4 files"));
+
+        Recall::Answer found = r.where(blocks, "cpp");
+        CHECK(found.sure);
+        CHECK_EQ(found.name, QString("blocksOf"));
+        CHECK_EQ(found.file, QString("src/kernel.cpp"));
+        CHECK_EQ(found.line, 14);
+        CHECK_EQ(found.agree, 5);
+        found = r.where(nameless(blocks, "//"), "c++");         // every name changed
+        CHECK(found.sure);
+        CHECK_EQ(found.name, QString("blocksOf"));
+        CHECK(!found.columns.contains("vocab"));
+        found = r.where(sh.section('\n', 3, 5), "bash");
+        CHECK(found.sure);
+        CHECK_EQ(found.name, QString("run"));
+        CHECK_EQ(found.file, QString("packaging/run.sh"));
+        found = r.where(rcode.section('\n', 2, 7), "r");
+        CHECK(found.sure);
+        CHECK_EQ(found.name, QString("to_json"));
+        CHECK_EQ(found.file, QString("data/worker.R"));
+        CHECK_EQ(found.line, 3);
+        CHECK(!r.where("static int never(int seen, int before)\n{\n    while (seen < before)\n        seen += before % 3;\n    return seen;\n}\n", "cpp").sure);
+
+        // two of one name in a file: a cell follows the one it is
+        QString info, text, info2, text2;
+        CHECK(r.link("cpp", other, QString(), &info, &text));
+        CHECK_EQ(infoValue(info, "from"), QString("work/src/jobs.cpp#Job::add"));
+        CHECK_EQ(text + "\n", other);
+        CHECK(r.fetch(info, text, QString(), &info2, &text2) == Recall::Same);
+        QString grown = other;
+        grown.replace("    emit changed", "    qDebug() << items.size();\n    emit changed");
+        put("work/src/jobs.cpp", "#include \"jobs.h\"\n\n" + one + "\n" + grown);
+        CHECK(r.fetch(info, text, QString(), &info2, &text2) == Recall::Changed);
+        CHECK_EQ(text2 + "\n", grown);
+    }
 
     // in the window: the cell the cursor is in, said at the foot; and NOTICE
     {
