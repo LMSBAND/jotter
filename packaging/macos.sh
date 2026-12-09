@@ -6,8 +6,14 @@
 # Needs Homebrew and Xcode's command line tools; .github/workflows/macos.yml
 # runs this on GitHub. Qt and the libraries are Homebrew's, which are built for
 # the macOS they are installed on: the app runs on that macOS and newer ones.
-# The app is signed "ad hoc" (an Apple-silicon Mac runs nothing unsigned), not
-# with a developer's certificate.
+#
+# Signing. With MACOS_SIGN_IDENTITY set (the name of a "Developer ID
+# Application" certificate in a keychain that is open), the app and the disk
+# image are signed with it, with the hardened runtime; with APPLE_API_KEY_PATH,
+# APPLE_API_KEY_ID and APPLE_API_ISSUER_ID as well (an App Store Connect key),
+# the disk image is sent to Apple to be notarized and the answer stapled to
+# it, so that a Mac opens it without asking. Without them the app is signed
+# "ad hoc" (an Apple-silicon Mac runs nothing unsigned), and macOS asks first.
 set -e
 cd "$(dirname "$0")/.."
 SRC=$PWD
@@ -183,7 +189,53 @@ if [ -n "$left" ]; then
     exit 1
 fi
 
-codesign --force --deep --sign - "$APP"
+if [ -n "$MACOS_SIGN_IDENTITY" ]; then
+    # Python and R load libraries that are not Apple's or this developer's (what
+    # pip and install.packages() bring later), and R finds its own by a DYLD
+    # variable: the hardened runtime has to be told to let them.
+    cat > "$WORK/interpreter.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+    # Every program and library in it (the app's own programs last, with the
+    # app), then the frameworks, then the app: inside out, as codesign wants.
+    find "$C" -type f | while read -r f; do
+        case $f in
+            "$C/MacOS/"*) continue ;;
+        esac
+        kind=$(file -b "$f")
+        case $kind in
+            *Mach-O*executable*)
+                codesign --force --options runtime --timestamp --entitlements "$WORK/interpreter.entitlements" --sign "$MACOS_SIGN_IDENTITY" "$f" ;;
+            *Mach-O*)
+                codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$f" ;;
+        esac
+    done
+    for framework in "$C/Frameworks"/*.framework; do
+        if [ -d "$framework" ]; then
+            codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$framework"
+        fi
+    done
+    for program in "$C/MacOS"/*; do
+        [ "$program" = "$C/MacOS/jotter" ] || codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$program"
+    done
+    codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
+    codesign --verify --deep --strict --verbose=2 "$APP"
+    echo "Signed as: $MACOS_SIGN_IDENTITY"
+else
+    codesign --force --deep --sign - "$APP"
+    echo "Signed ad hoc (no MACOS_SIGN_IDENTITY)."
+fi
 
 # The disk image: the app, and the folder to drag it to.
 rm -rf "$WORK/dmg" "dist/Jotter-$ARCH.dmg"
@@ -194,4 +246,22 @@ for try in 1 2 3; do        # (the first try now and then finds the folder "busy
     hdiutil create -quiet -volname Jotter -srcfolder "$WORK/dmg" -ov -format UDZO "dist/Jotter-$ARCH.dmg" && break
     sleep 5
 done
+
+if [ -n "$MACOS_SIGN_IDENTITY" ]; then
+    codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "dist/Jotter-$ARCH.dmg"
+fi
+if [ -n "$MACOS_SIGN_IDENTITY" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
+    # Apple looks it over (a few minutes); what it says is stapled to the image, so it opens offline too.
+    xcrun notarytool submit "dist/Jotter-$ARCH.dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+        --wait 2>&1 | tee "$WORK/notary.log"
+    if ! grep -q "status: Accepted" "$WORK/notary.log"; then
+        id=$(sed -n 's/^ *id: *//p' "$WORK/notary.log" | head -1)
+        [ -z "$id" ] || xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" || true
+        echo "Apple did not notarize it."
+        exit 1
+    fi
+    xcrun stapler staple "dist/Jotter-$ARCH.dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "dist/Jotter-$ARCH.dmg"
+    echo "Notarized."
+fi
 ls -lh "dist/Jotter-$ARCH.dmg"
