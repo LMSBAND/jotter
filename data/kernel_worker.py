@@ -51,14 +51,19 @@ def send(**msg):
 
 # ---- figures ---------------------------------------------------------------
 
-def emit_image(data):
+def store_png(data):
+    """Keep a picture beside the document; gives back its name there."""
     name = "out-" + hashlib.sha1(data).hexdigest()[:12] + ".png"
     path = os.path.join(FIGDIR, name)
     if not os.path.exists(path):
         os.makedirs(FIGDIR, exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
-    send(type="image", name=name)
+    return name
+
+
+def emit_image(data):
+    send(type="image", name=store_png(data))
 
 
 def emit_figure(fig):
@@ -508,11 +513,34 @@ def shown(value):
     return text if len(text) <= 300 else text[:299] + "…"
 
 
+def picture(value):
+    """A value as a PNG, if it is a picture: a matplotlib figure (one that
+    has something drawn on it), or anything a notebook would show as one."""
+    if hasattr(value, "savefig") and hasattr(value, "get_axes"):
+        if len(value.get_children()) <= 1:
+            return None
+        buf = io.BytesIO()
+        value.savefig(buf, format="png", dpi=DPI, bbox_inches="tight")
+        return buf.getvalue()
+    png = getattr(value, "_repr_png_", None)
+    if callable(png) and not isinstance(value, type):
+        try:
+            return png() or None
+        except Exception:
+            return None
+    return None
+
+
 def evaluate(exprs, ns):
     out = []
     for expr in exprs:
         try:
-            out.append({"ok": True, "text": shown(eval(expr, ns))})
+            value = eval(expr, ns)
+            data = picture(value)
+            if data:
+                out.append({"ok": True, "image": store_png(data)})
+                continue
+            out.append({"ok": True, "text": shown(value)})
         except Exception as e:
             out.append({"ok": False, "text": "%s: %s" % (type(e).__name__, e)})
     return out
@@ -573,6 +601,7 @@ def main():
                 send(type="error", text="KeyboardInterrupt")
             send(type="done", id=req.get("id"), ok=ok)
         elif op == "eval":
+            FIGDIR = req.get("figdir") or FIGDIR
             values, ok = [], True
             try:
                 try:

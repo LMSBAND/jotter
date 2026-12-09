@@ -200,6 +200,12 @@ QFont ValueHandler::font(QTextDocument *doc, int pos) const
 
 QSizeF ValueHandler::intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format)
 {
+    const QString src = format.stringProperty(PSrc);
+    QSizeF natural;
+    if (!src.isEmpty() && ed->images().info(src, nullptr, &natural) && natural.width() > 0) {
+        const qreal width = qMax(16.0, qMin(natural.width(), ed->availWidth(pos)));
+        return QSizeF(width, qMax(1.0, width * natural.height() / natural.width()));
+    }
     const QFontMetricsF fm(font(doc, pos));
     return QSizeF(fm.horizontalAdvance(shown(format)) + 6, fm.ascent());
 }
@@ -208,6 +214,25 @@ void ValueHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocume
 {
     const Theme &th = ed->theme;
     ed->noteObject(pos, rect, ObjValue);
+    const QString src = format.stringProperty(PSrc);
+    if (!src.isEmpty()) {
+        const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
+        const QImage img = ed->images().scaled(src, qMax(1, qRound(rect.width() * dpr)), qMax(1, qRound(rect.height() * dpr)));
+        if (!img.isNull()) {
+            painter->save();
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            painter->drawImage(rect, img);
+            if (!format.stringProperty(PFail).isEmpty()) {      // the last picture it came to, marked
+                painter->setPen(QPen(th.error, 2));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawRect(rect.adjusted(1, 1, -1, -1));
+            }
+            if (selected(pos))
+                this->wash(painter, rect);
+            painter->restore();
+            return;
+        }
+    }
     const QFont f = font(doc, pos);
     const QFontMetricsF fm(f);
     const bool failed = !format.stringProperty(PFail).isEmpty();

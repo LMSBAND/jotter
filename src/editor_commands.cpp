@@ -206,6 +206,74 @@ void Editor::toggleStyle(Style style)
     mergeCurrentCharFormat(d);
 }
 
+// Colour the selected text (or what is typed next), or highlight it: "#rrggbb", or "" for none.
+void Editor::setInk(bool mark, const QString &color)
+{
+    const int prop = mark ? PMark : PColor;
+    auto inked = [&](QTextCharFormat f) {
+        if (color.isEmpty())
+            f.clearProperty(prop);
+        else
+            f.setProperty(prop, color);
+        return f;
+    };
+    QTextCursor c = textCursor();
+    if (verbatim(kindOf(c.block())) && !c.hasSelection())
+        return;
+    if (!c.hasSelection()) {
+        setCurrentCharFormat(inked(currentCharFormat()));
+        return;
+    }
+    const int from = c.selectionStart(), to = c.selectionEnd();
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (const QTextBlock &b : selectedBlocks(c)) {
+        if (verbatim(kindOf(b)))
+            continue;
+        for (const QTextFragment &frag : fragments(b)) {
+            if (frag.charFormat().objectType() != QTextFormat::NoObject)
+                continue;
+            const int a = qMax(from, frag.position()), z = qMin(to, frag.position() + frag.length());
+            if (a >= z)
+                continue;
+            edit.setPosition(a);
+            edit.setPosition(z, QTextCursor::KeepAnchor);
+            edit.setCharFormat(inked(frag.charFormat()));
+        }
+    }
+    edit.endEditBlock();
+}
+
+QString Editor::currentInk(bool mark) const
+{
+    return currentCharFormat().stringProperty(mark ? PMark : PColor);
+}
+
+// Centre (etc.) the paragraphs and headings the cursor or selection is in.
+void Editor::alignParagraphs(int align)
+{
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (const QTextBlock &b : selectedBlocks(textCursor())) {
+        if (!alignable(b))
+            continue;
+        QTextBlockFormat f = b.blockFormat();
+        if (alignName(align).isEmpty())
+            f.clearProperty(PAlign);
+        else
+            f.setProperty(PAlign, align);
+        edit.setPosition(b.position());
+        edit.setBlockFormat(f);
+    }
+    edit.endEditBlock();
+}
+
+int Editor::currentAlignment() const
+{
+    const QTextBlock b = textCursor().block();
+    return alignable(b) ? b.blockFormat().intProperty(PAlign) : 0;
+}
+
 void Editor::clearFormatting()
 {
     QTextCursor c = textCursor();
@@ -883,7 +951,7 @@ void Editor::refreshValues()
     if (exprs.isEmpty())
         return;
     const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
-    m_kernel->evaluate(exprs, cwd, [this, exprs](const QJsonArray &values) { applyValues(exprs, values); });
+    m_kernel->evaluate(exprs, cwd, m_store.writeDir(), [this, exprs](const QJsonArray &values) { applyValues(exprs, values); });
 }
 
 void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
@@ -899,8 +967,13 @@ void Editor::applyValues(const QStringList &exprs, const QJsonArray &values)
         const QTextCharFormat was = formatAt(at[i]);
         const QJsonObject v = values[i].toObject();
         QTextCharFormat f = was;
-        if (v.value("ok").toBool()) {
+        if (v.value("ok").toBool() && v.contains("image")) {     // a picture: a graph, shown here too
+            f.setProperty(PSrc, "asset:" + v.value("image").toString());
+            f.setProperty(PValue, QString());
+            f.clearProperty(PFail);
+        } else if (v.value("ok").toBool()) {
             f.setProperty(PValue, v.value("text").toString());
+            f.clearProperty(PSrc);
             f.clearProperty(PFail);
         } else {
             f.setProperty(PFail, v.value("text").toString());   // (what it said before stays, marked)
@@ -1188,6 +1261,132 @@ void Editor::deleteCell(const QTextBlock &head)
     commit(c);
     viewport()->update();
     emit cellsChanged();
+}
+
+// What moves as one past a cell: another cell with its output, a table, a run
+// of list items or quotes, or one paragraph or heading.
+void Editor::unitBounds(const QTextBlock &block, QTextBlock *first, QTextBlock *last) const
+{
+    if (QTextTable *table = tableOf(block)) {
+        *first = document()->findBlock(table->firstPosition());
+        *last = document()->findBlock(table->lastPosition());
+        return;
+    }
+    const QTextBlock head = cellHead(block);
+    if (head.isValid()) {
+        *first = head;
+        *last = cellEnd(head);
+        return;
+    }
+    if (block.textList()) {             // a whole list, and whatever is nested in it
+        QTextBlock a = block, z = block;
+        while (a.previous().isValid() && a.previous().textList() && !tableOf(a.previous()))
+            a = a.previous();
+        while (z.next().isValid() && z.next().textList() && !tableOf(z.next()))
+            z = z.next();
+        *first = a;
+        *last = z;
+        return;
+    }
+    const Kind k = kindOf(block);
+    *first = (k == Para || k == Heading) ? block : runFirst(block);
+    *last = (k == Para || k == Heading) ? block : runLast(block);
+}
+
+bool Editor::placeCell(const QTextBlock &head, int before, bool keep)
+{
+    if (!head.isValid() || cellHead(head) != head)
+        return false;
+    const QTextBlock last = cellEnd(head);
+    const int start = head.position(), end = last.position() + last.length() - 1;
+    if (!keep) {
+        if (!cellState(head).isEmpty()) {
+            emit status(tr("That cell is running or waiting to; move it once it is done."));
+            return false;
+        }
+        if (before >= start && before <= end + 1)
+            return false;                           // where it is already
+        if (before < 0 && !last.next().isValid())
+            return false;
+    }
+    QTextCursor sel(document());
+    sel.setPosition(start);
+    sel.setPosition(end, QTextCursor::KeepAnchor);
+    QString markdown = selectionMarkdown(sel, true);
+    while (markdown.endsWith('\n'))
+        markdown.chop(1);
+
+    QTextCursor at(document());                     // follows the edits until it is used
+    at.setPosition(before < 0 ? 0 : before);
+    QTextCursor c(document());
+    c.beginEditBlock();
+    if (!keep)
+        deleteCell(head);
+    QTextCursor ins(document());
+    if (before < 0) {
+        ins.movePosition(QTextCursor::End);
+        if (!emptyParagraph(ins.block()))
+            ins.insertBlock(QTextBlockFormat(), QTextCharFormat());
+    } else {
+        const QTextBlock b = document()->findBlock(at.position());
+        const QTextBlock prev = b.previous();
+        if (prev.isValid() && !tableOf(prev)) {     // a fresh line after the one above
+            ins.setPosition(prev.position() + prev.length() - 1);
+            ins.insertBlock(QTextBlockFormat(), QTextCharFormat());
+        } else {                                    // at the top, or just after a table: a fresh line before it
+            ins.setPosition(b.position());
+            ins.insertBlock(b.blockFormat(), b.charFormat());
+            ins.movePosition(QTextCursor::PreviousBlock);
+            if (QTextList *list = ins.currentList())
+                list->remove(ins.block());
+            ins.setBlockFormat(QTextBlockFormat());
+            ins.setBlockCharFormat(QTextCharFormat());
+        }
+    }
+    const int placed = ins.position();
+    MarkdownReader reader(ins, &m_store, true);
+    reader.insert(markdown);
+    c.setPosition(placed);
+    commit(c);
+    ensureCursorVisible();
+    viewport()->update();
+    emit cellsChanged();
+    return true;
+}
+
+void Editor::duplicateCell()
+{
+    const QTextBlock head = cellHead(textCursor().block());
+    if (!head.isValid()) {
+        emit status(tr("Put the cursor in a code cell to duplicate it."));
+        return;
+    }
+    const QTextBlock after = cellEnd(head).next();
+    placeCell(head, after.isValid() ? after.position() : -1, true);
+}
+
+void Editor::moveCell(int direction)
+{
+    const QTextBlock head = cellHead(textCursor().block());
+    if (!head.isValid()) {
+        emit status(tr("Put the cursor in a code cell to move it."));
+        return;
+    }
+    QTextBlock first, last;
+    if (direction < 0) {
+        const QTextBlock above = head.previous();
+        if (!above.isValid())
+            return;
+        unitBounds(above, &first, &last);
+        placeCell(head, first.position(), false);
+    } else {
+        const QTextBlock below = cellEnd(head).next();
+        if (!below.isValid() || (!below.next().isValid() && emptyParagraph(below)))
+            return;         // (nothing below but the empty line kept at the end)
+        unitBounds(below, &first, &last);
+        const QTextBlock after = last.next();
+        placeCell(head, after.isValid() ? after.position() : -1, false);
+    }
 }
 
 // Swap one cell between shown code and the small pill that stands for hidden

@@ -696,11 +696,12 @@ void Kernel::pump()
         runOnce(m_job);
 }
 
-bool Kernel::evaluate(const QStringList &exprs, const QString &cwd, std::function<void(const QJsonArray &)> done)
+bool Kernel::evaluate(const QStringList &exprs, const QString &cwd, const QString &figdir,
+                      std::function<void(const QJsonArray &)> done)
 {
     if (!m_py || m_py->state() != QProcess::Running || exprs.isEmpty())
         return false;
-    auto *job = new Job{"python", QString(), cwd, QString(), Done(), {}, QString()};
+    auto *job = new Job{"python", QString(), cwd, figdir, Done(), {}, QString()};
     job->exprs = exprs;
     job->values = std::move(done);
     m_queue.enqueue(job);
@@ -772,7 +773,7 @@ void Kernel::runPython(Job *job)
         send({{"op", "chdir"}, {"path", job->cwd}});
     }
     if (!job->exprs.isEmpty()) {
-        send({{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}});
+        send({{"op", "eval"}, {"id", ++m_seq}, {"exprs", QJsonArray::fromStringList(job->exprs)}, {"figdir", job->figdir}});
         return;
     }
     QJsonObject request{{"op", "exec"}, {"id", ++m_seq}, {"code", job->code}, {"figdir", job->figdir}};

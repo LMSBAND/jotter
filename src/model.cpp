@@ -494,6 +494,28 @@ void clearBoard(const QTextBlock &block)
     QTextCursor(block).setBlockFormat(f);
 }
 
+bool alignable(const QTextBlock &block)
+{
+    const Kind k = kindOf(block);
+    return (k == Heading || (k == Para && !block.textList())) && !tableOf(block);
+}
+
+QString alignName(int align)
+{
+    switch (align) {
+    case Qt::AlignHCenter: return QStringLiteral("center");
+    case Qt::AlignRight: return QStringLiteral("right");
+    case Qt::AlignJustify: return QStringLiteral("justify");
+    default: return QString();
+    }
+}
+
+int alignNamed(const QString &name)
+{
+    const QString n = name.trimmed().toLower();
+    return n == "center" ? Qt::AlignHCenter : n == "right" ? Qt::AlignRight : n == "justify" ? Qt::AlignJustify : 0;
+}
+
 // ---- spacing --------------------------------------------------------------
 
 namespace {
@@ -609,8 +631,12 @@ Layout wanted(const QTextBlock &block, qreal em, qreal leading, bool script)
     if (hasFigure(block))
         l.lineHeight = 0;       // proportional spacing would scale with the picture's height
     QTextCharFormat only;
-    if (loneObject(block, &only) && (only.objectType() == ObjFigure || only.boolProperty(PDisplay)))
+    if (loneObject(block, &only) && (only.objectType() == ObjFigure || only.boolProperty(PDisplay)
+                                     || (only.objectType() == ObjValue && !only.stringProperty(PSrc).isEmpty())))
         l.align = Qt::AlignHCenter;
+    const int chosen = block.blockFormat().intProperty(PAlign);
+    if (chosen && !script && alignable(block))
+        l.align = chosen;
     l.top = qRound(top);
     l.bottom = qRound(bottom);
     l.left = qRound(left);

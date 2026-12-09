@@ -15,6 +15,9 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 - [ ] **Type into a running cell**: its output works like a terminal, for `input()`, `ssh -t`, prompts of every kind
 - [ ] **Questions and passwords** a cell asks (ssh, git, sudo, `read -p`) come up in a window
 - [ ] **Live values**: `` `=total` `` in a sentence shows what `total` is, and changes when the analysis does
+- [ ] **A graph, again, anywhere**: `` `=fig` `` shows a figure the analysis made, and redraws it when the cell runs again
+- [ ] **Colour, highlight and centring**: Format > Text Colour, Highlight, and Align (Ctrl+Shift+L, E, R, J)
+- [ ] **Cells move**: Alt+Up and Alt+Down, or drag one by its language tag; Ctrl+Shift+D duplicates one
 - [ ] **Environment variables** are offered as you type, written the way the cell's language reads them
 - [ ] **Updates** are checked against the release's checksums before they install
 
@@ -42,6 +45,13 @@ Type the way you would in Markdown and the page formats itself as you go.
 Formulas are typeset when you close the dollar signs: $e^{i\pi} + 1 = 0$. Ctrl+M opens a box for longer ones, and double-clicking one changes it.
 
 - [ ] Double-click the formula above
+
+Colour, highlighting and alignment are on the Format menu and the toolbar, no HTML to remember:
+
+- [ ] Select a few words and give them a <span style="color:#1f5fbf">colour</span>, then a <span style="background-color:#fff3a3">highlight</span>
+- [ ] Centre a line with **Ctrl+Shift+E** (Ctrl+Shift+L puts it back, R is right, J is justified)
+
+They are saved as the HTML other Markdown readers know: `<span style="color:...">` and `<div align="center">` (GitHub keeps the centring, though not the colours).
 
 ## Running code
 
@@ -76,6 +86,12 @@ plt.title("sin(x) / x")
 
 - [ ] Run it, then drag the picture's corner to resize it
 
+Cells move without cutting and pasting:
+
+- [ ] Put the cursor in the cell above and press **Alt+Up**, then **Alt+Down** to put it back
+- [ ] Drag a cell by its language tag (the word `python` at its top right) to somewhere else, and Ctrl+Z
+- [ ] **Ctrl+Shift+D** duplicates a cell, output and all
+
 ## Live values in the text
 
 A result can sit in a sentence and keep up with the analysis. Run this cell:
@@ -92,6 +108,20 @@ On the empty line below, type exactly `` We counted `=total` birds. `` (the clos
 Now change `4` to `400` in the cell and run it again. The sentence changes with it.
 
 - [ ] The sentence kept up
+
+A graph can be shown again further on, the same way. Give the figure a name in a cell:
+
+```python
+import matplotlib.pyplot as plt
+
+bars = plt.figure(figsize=(5, 2.5))
+plt.bar(range(len(birds)), birds)
+plt.title("birds a day")
+```
+
+Then, on a line of its own, type `` `=bars` ``:
+
+- [ ] The graph appeared there too, and when `birds` changes and the cells run again, both copies redraw
 
 `` `=f"{total / len(birds):.1f}"` `` formats a value, and Insert > Live Value makes one from a box. Double-click one to change it, hover for what it is of. One that cannot be worked out yet keeps what it said, on red. In the saved file it is `<span data-expr="total">473</span>`, so other Markdown readers show the number.
 
@@ -294,6 +324,9 @@ If Jotter ever goes down with something unsaved, it offers it back the next time
 | Ctrl+Alt+P | new plot |
 | Ctrl+Alt+M | meme |
 | Alt+Enter | new paragraph below the cell or table you are in |
+| Alt+Up, Alt+Down | move the cell |
+| Ctrl+Shift+D | duplicate the cell |
+| Ctrl+Shift+L, E, R, J | align left, centre, right, justify |
 | Ctrl+Shift+H | hide or show a cell's code |
 | Tab | take what a code cell offers to finish |
 | Ctrl+M | formula |

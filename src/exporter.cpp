@@ -131,6 +131,8 @@ struct Html {
 
     QString atom(const Atom &a) const
     {
+        if (a.type == Atom::Value && !a.image.isEmpty())
+            return QString("<img src=\"%1\" alt=\"%2\">").arg(esc(imageSrc(a.image)), esc(a.src));
         if (a.type == Atom::Value)
             return "<span class=\"value\">" + esc(a.alt) + "</span>";
         if (a.type == Atom::Image) {
@@ -174,6 +176,13 @@ struct Html {
                 if (r.styles & Bold)
                     piece = "<strong>" + piece + "</strong>";
             }
+            QStringList ink;
+            if (!r.color.isEmpty())
+                ink << "color:" + r.color;
+            if (!r.mark.isEmpty())
+                ink << "background-color:" + r.mark;
+            if (!ink.isEmpty() && !r.isAtom())
+                piece = "<span style=\"" + ink.join(';') + "\">" + piece + "</span>";
             if (!r.href.isEmpty())
                 piece = "<a href=\"" + esc(r.href) + "\">" + piece + "</a>";
             html += piece;
@@ -190,7 +199,13 @@ struct Html {
         QString cls;
         if (loneObject(b, &only))
             cls = only.objectType() == ObjMath ? (only.boolProperty(PDisplay) ? " class=\"math\"" : "") : " class=\"figure\"";
-        out << "<p" + cls + ">" + html + "</p>";
+        out << "<p" + cls + aligned(b) + ">" + html + "</p>";
+    }
+
+    static QString aligned(const QTextBlock &b)
+    {
+        const QString name = alignable(b) ? alignName(b.blockFormat().intProperty(PAlign)) : QString();
+        return name.isEmpty() ? QString() : " style=\"text-align:" + name + "\"";
     }
 
     void table(QTextTable *t)
@@ -346,7 +361,7 @@ struct Html {
                 ++i;
             } else if (k == Heading) {
                 const QString tag = "h" + QString::number(qBound(1, b.blockFormat().headingLevel(), 6));
-                out << "<" + tag + ">" + inlineHtml(b) + "</" + tag + ">";
+                out << "<" + tag + aligned(b) + ">" + inlineHtml(b) + "</" + tag + ">";
                 ++i;
             } else if (b.textList()) {
                 QVector<QTextBlock> blocks;

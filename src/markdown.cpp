@@ -3,6 +3,7 @@
 #include "assets.h"
 #include "theme.h"
 
+#include <QColor>
 #include <QDir>
 #include <QHash>
 #include <QRegularExpression>
@@ -19,12 +20,13 @@ using RE = QRegularExpression;
 
 bool Atom::operator==(const Atom &o) const
 {
-    return type == o.type && src == o.src && alt == o.alt && qRound(width) == qRound(o.width) && display == o.display;
+    return type == o.type && src == o.src && alt == o.alt && qRound(width) == qRound(o.width) && display == o.display
+        && image == o.image;
 }
 
 bool Run::operator==(const Run &o) const
 {
-    return text == o.text && styles == o.styles && href == o.href && atom == o.atom;
+    return text == o.text && styles == o.styles && href == o.href && color == o.color && mark == o.mark && atom == o.atom;
 }
 
 // =============================================================================
@@ -135,6 +137,23 @@ bool htmlStyle(const QString &tag, Style *style)
     return true;
 }
 
+// <span style="color: ...; background-color: ...">: the colours it gives its text, as "#rrggbb"
+bool spanColors(const QString &attrText, QString *color, QString *mark)
+{
+    const QString style = htmlAttrs(attrText).value("style");
+    for (const QString &decl : style.split(';')) {
+        const QString key = decl.section(':', 0, 0).trimmed().toLower(), value = decl.section(':', 1).trimmed();
+        const QColor c(value);
+        if (!c.isValid())
+            continue;
+        if (key == "color")
+            *color = c.name();
+        else if (key == "background-color" || key == "background")
+            *mark = c.name();
+    }
+    return !color->isEmpty() || !mark->isEmpty();
+}
+
 QString attribute(const MD_ATTRIBUTE &a)
 {
     QString out;
@@ -161,11 +180,18 @@ struct Sax {
     MdBlock::Type leafType = MdBlock::Paragraph;
     int leafLevel = 0;
     Runs runs;
-    struct Entry { Style style; bool link; QString href; };
+    struct Entry {
+        Entry(Style s = Bold, bool l = false, const QString &h = QString()) : style(s), link(l), href(h) {}
+        Style style;
+        bool link;
+        QString href;
+        bool span = false;      // <span style="..."> giving colours, not a style
+        QString color, mark;
+    };
     QVector<Entry> stack;
     QString html;               // raw inline HTML not yet interpreted
     bool valueOpen = false;     // inside <span data-expr="...">: the text is the value
-    QString valueExpr, valueText;
+    QString valueExpr, valueText, valueImage;
     int capture = 0;            // collecting text for: 1 an image's alt, 2 a formula
     int captureDepth = 0;
     Atom atom;
@@ -181,9 +207,28 @@ struct Sax {
     {
         Styles s;
         for (const Entry &e : stack)
-            if (!e.link)
+            if (!e.link && !e.span)
                 s |= e.style;
         return s;
+    }
+    QString ink(bool mark) const        // the innermost colour span's colour (or highlight)
+    {
+        for (int i = stack.size() - 1; i >= 0; --i) {
+            const QString &c = mark ? stack[i].mark : stack[i].color;
+            if (stack[i].span && !c.isEmpty())
+                return c;
+        }
+        return QString();
+    }
+    bool closeSpan()
+    {
+        for (int i = stack.size() - 1; i >= 0; --i) {
+            if (stack[i].span) {
+                stack.remove(i);
+                return true;
+            }
+        }
+        return false;
     }
     QString href() const
     {
@@ -201,7 +246,13 @@ struct Sax {
             valueText += t;
             return;
         }
-        runs.append(Run{t, styles() | extra, href(), Atom()});
+        Run r;
+        r.text = t;
+        r.styles = styles() | extra;
+        r.href = href();
+        r.color = ink(false);
+        r.mark = ink(true);
+        runs.append(r);
     }
     void addAtom(const Atom &a)
     {
@@ -244,6 +295,7 @@ struct Sax {
         a.type = Atom::Value;
         a.src = valueExpr;
         a.alt = valueText;
+        a.image = valueImage;
         addAtom(a);
     }
     void closeLeaf()
@@ -289,13 +341,24 @@ struct Sax {
             const QString name = m.hasMatch() ? m.captured(2).toLower() : QString();
             const bool closing = m.hasMatch() && !m.captured(1).isEmpty();
             Style style;
+            QString color, mark;
             if (name == "span" && !closing && htmlAttrs(m.captured(3)).contains("data-expr")) {
                 closeValue();
                 valueOpen = true;
                 valueExpr = htmlAttrs(m.captured(3)).value("data-expr");
                 valueText.clear();
+                valueImage.clear();
             } else if (name == "span" && closing && valueOpen) {
                 closeValue();
+            } else if (name == "img" && !closing && valueOpen) {        // a live value that is a picture
+                valueImage = decodeSrc(htmlAttrs(m.captured(3)).value("src"));
+            } else if (name == "span" && !closing && spanColors(m.captured(3), &color, &mark)) {
+                Entry e{Bold, false, QString()};
+                e.span = true;
+                e.color = color;
+                e.mark = mark;
+                stack.append(e);
+            } else if (name == "span" && closing && closeSpan()) {
             } else if (name == "br") {
                 addText(QString(QChar::LineSeparator));
             } else if (name == "img" && !closing) {
@@ -486,7 +549,7 @@ int textEvent(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdat
     case MD_TEXT_BR: s.addText(QString(QChar::LineSeparator)); break;
     case MD_TEXT_SOFTBR:
         if (s.lines && !s.nest && !s.cell && s.leafType == MdBlock::Paragraph)
-            s.runs.append(Run{QStringLiteral("\n"), s.styles(), s.href(), Atom()});
+            s.runs.append(Run{QStringLiteral("\n"), s.styles(), s.href(), Atom(), QString(), QString()});
         else
             s.addText(QStringLiteral(" "));
         break;
@@ -613,7 +676,7 @@ QVector<ScriptPart> scriptParts(const Runs &paragraph)
     Runs action;
     for (int i = rest; i < lines.size(); ++i) {
         if (i > rest)
-            action.append(Run{QString(QChar::LineSeparator), Styles(), QString(), Atom()});
+            action.append(Run{QString(QChar::LineSeparator), Styles(), QString(), Atom(), QString(), QString()});
         action += lines[i];
     }
     if (rest < lines.size())
@@ -686,7 +749,8 @@ Runs merged(const Runs &runs)   // join neighbouring text runs that are formatte
         if (r.isAtom()) {
             out.append(r);
         } else if (!r.text.isEmpty()) {
-            if (!out.isEmpty() && !out.last().isAtom() && out.last().styles == r.styles && out.last().href == r.href)
+            if (!out.isEmpty() && !out.last().isAtom() && out.last().styles == r.styles && out.last().href == r.href
+                && out.last().color == r.color && out.last().mark == r.mark)
                 out.last().text += r.text;
             else
                 out.append(r);
@@ -869,6 +933,8 @@ Runs MarkdownWriter::prepared(const Runs &runs)
         if (r.isAtom()) {
             r.styles = Styles();
             r.text.clear();
+            r.color.clear();
+            r.mark.clear();
             if (r.atom.type == Atom::Math)
                 r.atom.src = r.atom.src.simplified();
             out.append(r);
@@ -884,10 +950,17 @@ Runs MarkdownWriter::prepared(const Runs &runs)
         const Styles plain = r.styles & ~Styles(CodeSpan);  // a code span can't hold a line break or be blank
         const QStringList parts = r.text.split(QChar::LineSeparator);
         for (int k = 0; k < parts.size(); ++k) {
-            if (k)
-                out.append(Run{QString(QChar::LineSeparator), plain, r.href, Atom()});
-            if (!parts[k].isEmpty())
-                out.append(Run{parts[k], parts[k].trimmed().isEmpty() ? plain : r.styles, r.href, Atom()});
+            Run piece = r;
+            if (k) {
+                piece.text = QString(QChar::LineSeparator);
+                piece.styles = plain;
+                out.append(piece);
+            }
+            if (!parts[k].isEmpty()) {
+                piece.text = parts[k];
+                piece.styles = parts[k].trimmed().isEmpty() ? plain : r.styles;
+                out.append(piece);
+            }
         }
     }
     out = merged(out);
@@ -950,6 +1023,9 @@ QString MarkdownWriter::fileSrc(const QString &src)
 
 QString MarkdownWriter::atomText(const Atom &a, bool html) const
 {
+    if (a.type == Atom::Value && !a.image.isEmpty())
+        return "<span data-expr=\"" + attrEscape(a.src) + "\"><img src=\"" + attrEscape(encodeSrc(a.image)) + "\" alt=\""
+            + attrEscape(a.src) + "\"></span>";
     if (a.type == Atom::Value) {
         QString shown = a.alt;
         shown.replace('\n', ' ');
@@ -978,19 +1054,23 @@ QString MarkdownWriter::atomText(const Atom &a, bool html) const
 QString MarkdownWriter::emitRuns(const Runs &runs, int mode, const Escape &esc) const
 {
     struct Key {
-        int style;          // 0 = link
-        QString href;
+        int style;          // 0 = link, -1 = colour, -2 = highlight
+        QString href;       // (or the colour)
         bool operator==(const Key &o) const { return style == o.style && href == o.href; }
     };
     static const char *mdOpen[] = {"**", "*", "~~", "<u>"}, *mdClose[] = {"**", "*", "~~", "</u>"};
     static const char *htmlOpen[] = {"<strong>", "<em>", "<del>", "<u>"}, *htmlClose[] = {"</strong>", "</em>", "</del>", "</u>"};
     auto index = [](int style) { return style == Bold ? 0 : style == Italic ? 1 : style == Strike ? 2 : 3; };
     auto opener = [&](const Key &k) -> QString {
+        if (k.style < 0)
+            return QString("<span style=\"%1:%2\">").arg(k.style == -1 ? "color" : "background-color", k.href);
         if (k.style)
             return QLatin1String((mode == 0 ? mdOpen : htmlOpen)[index(k.style)]);
         return mode == 0 ? QStringLiteral("[") : "<a href=\"" + attrEscape(k.href) + "\">";
     };
     auto closer = [&](const Key &k) -> QString {
+        if (k.style < 0)
+            return QStringLiteral("</span>");
         if (k.style)
             return QLatin1String((mode == 0 ? mdClose : htmlClose)[index(k.style)]);
         return mode == 0 ? "](" + dest(k.href) + ")" : QStringLiteral("</a>");
@@ -1001,6 +1081,10 @@ QString MarkdownWriter::emitRuns(const Runs &runs, int mode, const Escape &esc) 
         QVector<Key> t;
         if (!r.href.isEmpty())
             t.append({0, r.href});
+        if (!r.color.isEmpty())
+            t.append({-1, r.color});
+        if (!r.mark.isEmpty())
+            t.append({-2, r.mark});
         for (const Style s : kOrder)
             if (r.styles & s)
                 t.append({int(s), QString()});
@@ -1063,8 +1147,10 @@ QString MarkdownWriter::inlineText(Runs runs, int flags, int heading, int firstM
     for (Run &r : runs) {
         if (r.atom.type == Atom::Image)
             r.atom.src = fileSrc(r.atom.src);
+        if (r.atom.type == Atom::Value && !r.atom.image.isEmpty())
+            r.atom.image = fileSrc(r.atom.image);
         math = math || r.atom.type == Atom::Math;
-        plain = plain && !r.isAtom() && !r.styles && r.href.isEmpty();
+        plain = plain && !r.isAtom() && !r.styles && r.href.isEmpty() && r.color.isEmpty() && r.mark.isEmpty();
         if (loose(r)) {
             tildes += r.text.count('~');
             dollars += r.text.count('$');
@@ -1106,6 +1192,8 @@ Runs MarkdownWriter::runsOf(const QTextBlock &block) const
             Run r;
             r.text = text;
             r.styles = stylesOf(cf, &r.href);
+            r.color = cf.stringProperty(PColor);
+            r.mark = cf.stringProperty(PMark);
             runs.append(r);
             continue;
         }
@@ -1127,6 +1215,7 @@ Runs MarkdownWriter::runsOf(const QTextBlock &block) const
             r.atom.type = Atom::Value;
             r.atom.src = cf.stringProperty(PExpr);
             r.atom.alt = cf.stringProperty(PValue);
+            r.atom.image = cf.stringProperty(PSrc);
             break;
         case QTextFormat::ImageObject:      // pasted HTML
             r.atom.type = Atom::Image;
@@ -1299,9 +1388,9 @@ QString MarkdownWriter::script(const QVector<Item> &items, int &i)
         const QString plain = plainOf(runs);
         if (kind(b) == Paren && !plain.isEmpty()) {     // a parenthetical is known by its brackets
             if (!plain.startsWith('('))
-                runs.prepend(Run{QStringLiteral("("), Styles(), QString(), Atom()});
+                runs.prepend(Run{QStringLiteral("("), Styles(), QString(), Atom(), QString(), QString()});
             if (!plain.endsWith(')'))
-                runs.append(Run{QStringLiteral(")"), Styles(), QString(), Atom()});
+                runs.append(Run{QStringLiteral(")"), Styles(), QString(), Atom(), QString(), QString()});
         }
         if (!runs.isEmpty())
             parts.append({kind(b), runs});
@@ -1376,9 +1465,13 @@ QString MarkdownWriter::text()
         *end = j;
         return blocks;
     };
+    QVector<int> aligns;        // each chunk's alignment (0: to the left)
+    int align = 0;
     auto add = [&](const QString &chunk) {
-        if (!chunk.isEmpty())
+        if (!chunk.isEmpty()) {
             chunks << chunk;
+            aligns << align;
+        }
     };
 
     int i = 0;
@@ -1391,6 +1484,9 @@ QString MarkdownWriter::text()
         const QTextBlock b = items[i].block;
         const Kind k = kind(b);
         const int before = chunks.size();
+        align = !isScript && alignable(b) ? b.blockFormat().intProperty(PAlign) : 0;
+        if (alignName(align).isEmpty())
+            align = 0;
         if (k == Code) {
             const QString l = lang(b);
             QStringList lines;
@@ -1496,12 +1592,25 @@ QString MarkdownWriter::text()
         else if (!cell && k != Quote && !(k == Para && b.textList()))
             add(board(b, chunks.size() == before));
     }
+    align = 0;
     if (isScript)
         add(QString::fromLatin1(kScriptComment));
     const QString face = faceComment(faceOf(m_doc));
     if (!face.isEmpty())
         add(face);
-    QString body = chunks.join("\n\n");
+    QStringList grouped;
+    for (int c = 0; c < chunks.size();) {
+        const int a = aligns[c];
+        if (!a) {
+            grouped << chunks[c++];
+            continue;
+        }
+        QStringList inside;
+        while (c < chunks.size() && aligns[c] == a)
+            inside << chunks[c++];
+        grouped << "<div align=\"" + alignName(a) + "\">\n\n" + inside.join("\n\n") + "\n\n</div>";
+    }
+    QString body = grouped.join("\n\n");
     if (!m_front.isEmpty()) {
         QString f = m_front;
         while (f.endsWith('\n'))
@@ -1601,7 +1710,12 @@ void MarkdownReader::insertRuns(const Runs &runs)
 {
     for (const Run &r : runs) {
         if (!r.isAtom()) {
-            m_c.insertText(r.text, charFmt(r.styles, r.href));
+            QTextCharFormat f = charFmt(r.styles, r.href);
+            if (!r.color.isEmpty())
+                f.setProperty(PColor, r.color);
+            if (!r.mark.isEmpty())
+                f.setProperty(PMark, r.mark);
+            m_c.insertText(r.text, f);
             continue;
         }
         QTextCharFormat f;
@@ -1614,6 +1728,12 @@ void MarkdownReader::insertRuns(const Runs &runs)
             f = figureFmt(src, r.atom.width, r.atom.alt);
         } else if (r.atom.type == Atom::Value) {
             f = valueFmt(r.atom.src, r.atom.alt);
+            if (!r.atom.image.isEmpty()) {
+                QString src = r.atom.image;
+                if (!baseDir.isEmpty() && !hasScheme(src) && QDir::isRelativePath(src))
+                    src = QDir::cleanPath(baseDir + "/" + src);
+                f.setProperty(PSrc, m_store ? m_store->fromMarkdown(src, m_import) : src);
+            }
         } else {
             f = mathFmt(r.atom.src, r.atom.display);
         }
@@ -1641,7 +1761,10 @@ void MarkdownReader::imageBlock(Runs runs)
     bool isOutput = true;
     for (const Run &r : qAsConst(runs))
         isOutput = isOutput && r.atom.alt == QLatin1String("output");
-    begin(isOutput ? blockFmt(Output) : QTextBlockFormat());
+    QTextBlockFormat fmt = isOutput ? blockFmt(Output) : QTextBlockFormat();
+    if (!isOutput && m_align)
+        fmt.setProperty(PAlign, m_align);
+    begin(fmt);
     if (isOutput)
         for (Run &r : runs)
             r.atom.alt.clear();
@@ -1693,6 +1816,8 @@ void MarkdownReader::paragraph(Runs runs)
             insertRuns(part.runs);
         }
         return;
+    } else if (m_align) {
+        fmt.setProperty(PAlign, m_align);
     }
     begin(fmt);
     insertRuns(runs);
@@ -1722,8 +1847,19 @@ void MarkdownReader::html(const QString &content)
                         RE::DotMatchesEverythingOption | RE::CaseInsensitiveOption);
     static const RE font(QStringLiteral(R"(^<!--\s*font:([^\n]*?)-->$)"));
     static const RE frame(QStringLiteral(R"(^<!--\s*storyboard\b(\s+alone\b)?([^>]*?)-->$)"));
+    static const RE alignOpen(QStringLiteral(R"RX(^<div\s+align\s*=\s*"?(left|center|right|justify)"?\s*>$)RX"),
+                              RE::CaseInsensitiveOption);
     const QString s = content.trimmed();
-    auto m = font.match(s);
+    auto m = alignOpen.match(s);
+    if (m.hasMatch()) {
+        m_align = alignNamed(m.captured(1));
+        return;
+    }
+    if (m_align && s.compare(QLatin1String("</div>"), Qt::CaseInsensitive) == 0) {
+        m_align = 0;
+        return;
+    }
+    m = font.match(s);
     if (m.hasMatch() && faceNamed(m.captured(1)).builtIn()) {
         face = faceNamed(m.captured(1)).name;       // not content: how all of it looks
         return;
@@ -1784,10 +1920,14 @@ void MarkdownReader::blocks(const QVector<MdBlock> &list)
     for (const MdBlock &b : list) {
         switch (b.type) {
         case MdBlock::Paragraph: paragraph(b.runs); break;
-        case MdBlock::Heading:
-            begin(blockFmt(Heading, b.level));
+        case MdBlock::Heading: {
+            QTextBlockFormat fmt = blockFmt(Heading, b.level);
+            if (m_align && !script)
+                fmt.setProperty(PAlign, m_align);
+            begin(fmt);
             insertRuns(b.runs);
             break;
+        }
         case MdBlock::CodeBlock: fence(b.info, b.text); break;
         case MdBlock::HtmlBlock: html(b.text); break;
         case MdBlock::Rule: begin(blockFmt(Rule)); break;

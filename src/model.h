@@ -25,6 +25,8 @@ enum Prop {
     PCell,                                  // code block: which cell a line belongs to, so that two cells
                                             // of the same language can sit next to each other
     PBoard,                                 // block: this line has a storyboard frame; what is drawn in it (see Stroke)
+    PAlign,                                 // paragraph / heading: how it is aligned, if not to the left
+                                            // (Qt::AlignHCenter, Qt::AlignRight or Qt::AlignJustify)
     PSrc = QTextFormat::UserProperty + 10,  // figure: "asset:name", a path relative to the document, or a URL
     PWidth,                                 // figure: display width in logical px (0 = natural)
     PAlt,                                   // figure: alt text
@@ -35,6 +37,9 @@ enum Prop {
     PExpr,                                  // live value: the Python expression it shows
     PValue,                                 // live value: what that came to, the last time it was worked out
     PFail,                                  // live value: why it could not be worked out the last time ("" if it could)
+                                            // (a live value that came to a picture has it as PSrc)
+    PColor,                                 // text: its colour, "#rrggbb" (none: the theme's)
+    PMark,                                  // text: the colour it is highlighted in, "#rrggbb"
     PFace = QTextFormat::UserProperty + 30, // the document (its root frame): the text face it is set in, by name
     PScript,                                // the document: it is a screenplay
 };
@@ -91,6 +96,9 @@ QTextTableFormat tableFmt(int columns);
 QTextTable *insertTable(QTextCursor &cursor, int rows, int columns);    // leaves no stray empty paragraph
 void removeBlock(const QTextBlock &block);                             // neighbours keep their formats
 bool emptyParagraph(const QTextBlock &block);                          // a plain, empty line of body text
+bool alignable(const QTextBlock &block);                               // a paragraph or heading that can be centred etc.
+QString alignName(int align);                                          // "center", "right", "justify", or "" (to the left)
+int alignNamed(const QString &name);
 
 // ---- runs and cells -------------------------------------------------------
 // A "run" is a stretch of adjacent blocks drawn as one thing: the lines of a

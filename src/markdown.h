@@ -57,6 +57,7 @@ struct Atom {
     QString alt;
     qreal width = 0;
     bool display = false;   // math: display style
+    QString image;          // live value: the picture it came to, if it is one (a picture's source)
     bool operator==(const Atom &o) const;
 };
 
@@ -66,6 +67,7 @@ struct Run {
     Styles styles;
     QString href;
     Atom atom;
+    QString color, mark;    // text colour, highlight: "#rrggbb", or none
     bool isAtom() const { return atom.type != Atom::None; }
     bool operator==(const Run &o) const;
 };
@@ -168,6 +170,7 @@ private:
     bool m_itemOpen = false;
     int m_itemTask = 0;
     int m_quote = 0;
+    int m_align = 0;            // inside <div align="...">: how its paragraphs are aligned
 };
 
 // The line that records a document's text face ("" for the default one, which needs none).

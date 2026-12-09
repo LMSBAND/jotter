@@ -14,6 +14,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -56,6 +57,7 @@
 #include <QTableWidget>
 #include <QStyleOptionComboBox>
 #include <QToolBar>
+#include <QPainter>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
@@ -331,6 +333,41 @@ MainWindow::~MainWindow()
 
 // ---- menus and toolbar --------------------------------------------------------
 
+// The colours offered for text and for highlighting it. (A dark page shows
+// them lighter, or a highlight darker: see Renderer.)
+struct Ink { const char *name; const char *hex; };
+static const Ink kTextInks[] = {{QT_TR_NOOP("Red"), "#c0392b"}, {QT_TR_NOOP("Orange"), "#d35400"}, {QT_TR_NOOP("Green"), "#1e8449"},
+                                {QT_TR_NOOP("Blue"), "#1f5fbf"}, {QT_TR_NOOP("Purple"), "#7d3c98"}, {QT_TR_NOOP("Grey"), "#7f8c8d"}};
+static const Ink kMarkInks[] = {{QT_TR_NOOP("Yellow"), "#fff3a3"}, {QT_TR_NOOP("Green"), "#c8f7c5"}, {QT_TR_NOOP("Blue"), "#cfe8ff"},
+                                {QT_TR_NOOP("Pink"), "#ffd6e7"}, {QT_TR_NOOP("Orange"), "#ffe0b8"}};
+
+// A small picture of a colour: an "A" over a bar of it (text), or a patch of it (highlight).
+static QIcon swatch(const QColor &color, bool letter)
+{
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor text = QGuiApplication::palette().color(QPalette::WindowText);
+    if (letter) {
+        QFont f = QGuiApplication::font();
+        f.setPixelSize(11);
+        f.setBold(true);
+        p.setFont(f);
+        p.setPen(text);
+        p.drawText(QRectF(0, 0, 16, 12), Qt::AlignCenter, QStringLiteral("A"));
+        p.fillRect(QRectF(2, 12.5, 12, 2.5), color.isValid() ? color : text);
+    } else {
+        p.setPen(QPen(text, 0.8));
+        p.setBrush(color.isValid() ? QBrush(color) : QBrush(Qt::NoBrush));
+        p.drawRoundedRect(QRectF(2.5, 2.5, 11, 11), 2, 2);
+        if (!color.isValid())
+            p.drawLine(QPointF(4, 12), QPointF(12, 4));
+    }
+    return QIcon(pm);
+}
+
 void MainWindow::buildUi()
 {
     auto *central = new QWidget(this);
@@ -472,6 +509,41 @@ void MainWindow::buildUi()
     m_bullets = add(format, tr("Bulleted &List"), "format-list-unordered", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_8), [ed] { ed->toggleList(false); });
     m_numbers = add(format, tr("&Numbered List"), "format-list-ordered", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_7), [ed] { ed->toggleList(true); });
     m_checks = add(format, tr("Chec&klist"), "checkbox", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_9), [ed] { ed->toggleList(false, true); });
+    for (int mark = 0; mark < 2; ++mark) {
+        QMenu *inks = m_inks[mark] = format->addMenu(swatch(QColor(mark ? kMarkInks[0].hex : kTextInks[0].hex), !mark),
+                                                     mark ? tr("&Highlight") : tr("Text Co&lour"));
+        add(inks, mark ? tr("None") : tr("Automatic"), QString(), QKeySequence(), [ed, mark] { ed->setInk(mark, QString()); })
+            ->setIcon(swatch(QColor(), !mark));
+        for (const Ink &ink : mark ? QVector<Ink>(std::begin(kMarkInks), std::end(kMarkInks))
+                                   : QVector<Ink>(std::begin(kTextInks), std::end(kTextInks))) {
+            const QString hex = QString::fromLatin1(ink.hex);
+            add(inks, tr(ink.name), QString(), QKeySequence(), [ed, mark, hex] { ed->setInk(mark, hex); })->setIcon(swatch(QColor(hex), !mark));
+        }
+        inks->addSeparator();
+        add(inks, tr("More Colours…"), QString(), QKeySequence(), [this, ed, mark] {
+            const QString now = ed->currentInk(mark);
+            const QColor picked = QColorDialog::getColor(now.isEmpty() ? QColor(mark ? kMarkInks[0].hex : kTextInks[0].hex) : QColor(now), this,
+                                                         mark ? tr("Highlight") : tr("Text Colour"));
+            if (picked.isValid())
+                ed->setInk(mark, picked.name());
+        });
+    }
+    format->addSeparator();
+    {
+        const struct { const char *text; const char *icon; int key; int align; } aligns[] = {
+            {QT_TR_NOOP("Align &Left"), "format-justify-left", Qt::Key_L, int(Qt::AlignLeft)},
+            {QT_TR_NOOP("&Centre"), "format-justify-center", Qt::Key_E, int(Qt::AlignHCenter)},
+            {QT_TR_NOOP("Align &Right"), "format-justify-right", Qt::Key_R, int(Qt::AlignRight)},
+            {QT_TR_NOOP("&Justify"), "format-justify-fill", Qt::Key_J, int(Qt::AlignJustify)}};
+        auto *group = new QActionGroup(this);
+        for (int i = 0; i < 4; ++i) {
+            const int align = aligns[i].align;
+            m_aligns[i] = add(format, tr(aligns[i].text), aligns[i].icon, QKeySequence(Qt::CTRL + Qt::SHIFT + aligns[i].key),
+                              [ed, align] { ed->alignParagraphs(align); });
+            m_aligns[i]->setCheckable(true);
+            group->addAction(m_aligns[i]);
+        }
+    }
     format->addSeparator();
     add(format, tr("Clea&r Formatting"), "edit-clear", QKeySequence(Qt::CTRL + Qt::Key_Backslash), [ed] { ed->clearFormatting(); });
     for (QAction *a : {m_bold, m_italic, m_underline, m_strike, m_code, m_bullets, m_numbers, m_checks})
@@ -501,6 +573,10 @@ void MainWindow::buildUi()
         m_editor->foldAll(m_editor->hasVisibleCode());      // anything showing: hide it all; otherwise bring it back
         updateHideAll();
     });
+    add(cells, tr("&Duplicate Cell"), "edit-copy", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_D), [ed] { ed->duplicateCell(); });
+    add(cells, tr("Move Cell &Up"), "go-up", QKeySequence(Qt::ALT + Qt::Key_Up), [ed] { ed->moveCell(-1); });
+    add(cells, tr("Move Cell Do&wn"), "go-down", QKeySequence(Qt::ALT + Qt::Key_Down), [ed] { ed->moveCell(1); });
+    cells->addSeparator();
     add(cells, tr("Update &Live Values"), QString(), QKeySequence(), [ed] { ed->refreshValues(); });
     add(cells, tr("&Clear Output"), QString(), QKeySequence(), [ed] { ed->clearOutputs(false); });
     add(cells, tr("Clear All &Outputs"), QString(), QKeySequence(), [ed] { ed->clearOutputs(true); });
@@ -566,6 +642,17 @@ void MainWindow::buildUi()
     bar->addWidget(m_face);
     bar->addSeparator();
     bar->addActions({m_bold, m_italic, m_underline, m_strike, m_code});
+    for (int mark = 0; mark < 2; ++mark) {
+        auto *button = new QToolButton(bar);
+        button->setIcon(m_inks[mark]->icon());
+        button->setToolTip(mark ? tr("Highlight") : tr("Text colour"));
+        button->setMenu(m_inks[mark]);
+        button->setPopupMode(QToolButton::InstantPopup);
+        button->setFocusPolicy(Qt::NoFocus);
+        bar->addWidget(button);
+    }
+    bar->addSeparator();
+    bar->addActions({m_aligns[0], m_aligns[1], m_aligns[2], m_aligns[3]});
     bar->addSeparator();
     bar->addActions({m_bullets, m_numbers, m_checks, quote});
     bar->addSeparator();
@@ -800,6 +887,8 @@ void MainWindow::updateState()
     m_bullets->setChecked(list == 1);
     m_numbers->setChecked(list == 2);
     m_checks->setChecked(list == 3);
+    const int align = m_editor->currentAlignment();
+    m_aligns[align == Qt::AlignHCenter ? 1 : align == Qt::AlignRight ? 2 : align == Qt::AlignJustify ? 3 : 0]->setChecked(true);
     m_stop->setEnabled(m_editor->cellBusy());
 }
 

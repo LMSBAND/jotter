@@ -124,6 +124,8 @@ private:
     QAction *m_bold = nullptr, *m_italic = nullptr, *m_underline = nullptr, *m_strike = nullptr, *m_code = nullptr,
             *m_bullets = nullptr, *m_numbers = nullptr, *m_checks = nullptr, *m_stop = nullptr, *m_dark = nullptr,
             *m_spell = nullptr, *m_hideAll = nullptr, *m_quote = nullptr, *m_scriptMode = nullptr;
+    QAction *m_aligns[4] = {};          // left, centre, right, justified
+    QMenu *m_inks[2] = {};              // text colour, highlight
 };
 
 }  // namespace jot

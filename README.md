@@ -142,6 +142,19 @@ worked out (a name the session does not have yet) keeps what it said before,
 on red. In the file each is `<span data-expr="total">1,234</span>`, so the
 value is what other Markdown readers show.
 
+A live value can be a picture, too. Name a figure in a cell
+(`bars = plt.figure()`, then plot as usual) and `` `=bars` `` anywhere in the
+text shows that graph again, redrawn whenever the cells run. Anything a
+notebook would show as a picture works the same way.
+
+Cells can be moved with Alt+Up and Alt+Down, or dragged by their language tag,
+and duplicated with Ctrl+Shift+D; what they printed goes with them.
+
+Text can be coloured and highlighted, and paragraphs centred, set right or
+justified, from the Format menu or the toolbar. They are kept as
+`<span style="color:...">` and `<div align="center">`, which other Markdown
+readers understand (GitHub keeps the alignment but not the colours).
+
 A `sql` cell runs in that same session, on SQLite. The rows a query gives back
 are printed under the cell and are `_` in the next Python cell (`_["score"]` is
 one column, `_.columns` the names), and `:name` in a query is the Python

@@ -164,6 +164,19 @@ void Renderer::rehighlightRun(const QTextBlock &block)
 
 // ---- prose --------------------------------------------------------------------
 
+// A colour chosen for text (or to highlight it) as it is shown: on a dark page,
+// light enough to read, or (a highlight) dark enough to read light text on.
+static QColor onPage(const QString &name, bool mark, bool dark)
+{
+    QColor c(name);
+    if (!c.isValid() || !dark)
+        return c;
+    qreal h, s, l, a;
+    c.getHslF(&h, &s, &l, &a);
+    l = mark ? qMin(l, 0.30) : qMax(l, 0.66);
+    return QColor::fromHslF(h, s, l, a);
+}
+
 void Renderer::highlightBlock(const QString &text)
 {
     const QTextBlock block = currentBlock();
@@ -201,9 +214,10 @@ void Renderer::highlightBlock(const QString &text)
         const QTextCharFormat cf = frag.charFormat();
         const int start = frag.position() - origin, length = frag.length();
         const bool isCode = cf.fontFixedPitch(), isLink = cf.isAnchor(), isRaw = cf.boolProperty(PRaw);
+        const QString color = cf.stringProperty(PColor), mark = cf.stringProperty(PMark);
         if (isCode || isLink || isRaw || cf.objectType() != QTextFormat::NoObject)
             skip.append({start, start + length});
-        if (!base && !isCode && !isLink && !isRaw)
+        if (!base && !isCode && !isLink && !isRaw && color.isEmpty() && mark.isEmpty())
             continue;
         QTextCharFormat f = base ? *base : QTextCharFormat();
         if (isCode) {
@@ -214,6 +228,10 @@ void Renderer::highlightBlock(const QString &text)
             f.merge(m_link);
         if (isRaw)
             f.setForeground(m_theme.muted);
+        if (!color.isEmpty() && !isLink && !isRaw)
+            f.setForeground(onPage(color, false, m_theme.dark));
+        if (!mark.isEmpty())
+            f.setBackground(onPage(mark, true, m_theme.dark));
         setFormat(start, length, f);
     }
     if (m_dict)

@@ -455,7 +455,7 @@ void Editor::showVersion(const QString &text, bool modified)
 
 // The selection as Markdown, with pictures as absolute paths so it can be
 // pasted into another document.
-QString Editor::selectionMarkdown(const QTextCursor &cursor) const
+QString Editor::selectionMarkdown(const QTextCursor &cursor, bool wholeBlocks) const
 {
     QTextDocument tmp;
     jot::setScript(&tmp, m_script);     // so that it is written as a script's text, and says that it is
@@ -463,7 +463,7 @@ QString Editor::selectionMarkdown(const QTextCursor &cursor) const
     tc.insertFragment(cursor.selection());
     const QTextBlock first = document()->findBlock(cursor.selectionStart());
     const QTextBlock last = document()->findBlock(cursor.selectionEnd());
-    if (first.blockNumber() != last.blockNumber() && !tableOf(first)) {
+    if ((wholeBlocks || first.blockNumber() != last.blockNumber()) && !tableOf(first)) {
         // A fragment forgets what its first block was; a selection that spans
         // blocks should keep it (the first line of a code block is still code).
         QTextBlockFormat fmt = first.blockFormat();
@@ -1821,10 +1821,13 @@ void Editor::mousePressEvent(QMouseEvent *e)
         QTextBlock head;
         int part = 0;
         if (tagAt(e->pos(), &head, &part)) {
-            if (part == TagClose)
+            if (part == TagClose) {
                 deleteCell(head);
-            else if (part == TagLabel)
-                languageMenu(head, e->globalPos());
+            } else if (part == TagLabel) {      // a click picks the language; a drag moves the cell
+                m_cellDrag = QTextCursor(head);
+                m_cellDragFrom = e->pos();
+                m_cellDragging = false;
+            }
             else if (cellState(head) == "running")
                 interrupt();
             else
@@ -1871,6 +1874,21 @@ void Editor::mousePressEvent(QMouseEvent *e)
 void Editor::mouseMoveEvent(QMouseEvent *e)
 {
     const QPointF point = docPoint(e->pos());
+    if (!m_cellDrag.isNull()) {
+        if (!m_cellDragging && (e->pos() - m_cellDragFrom).manhattanLength() >= QApplication::startDragDistance())
+            m_cellDragging = true;
+        if (m_cellDragging) {
+            const int margin = 24;      // near the top or bottom: scroll along
+            if (e->pos().y() < margin)
+                verticalScrollBar()->setValue(verticalScrollBar()->value() - 12);
+            else if (e->pos().y() > viewport()->height() - margin)
+                verticalScrollBar()->setValue(verticalScrollBar()->value() + 12);
+            m_dropBefore = dropTarget(e->pos(), &m_dropY);
+            viewport()->setCursor(Qt::ClosedHandCursor);
+            viewport()->update();
+        }
+        return;
+    }
     if (m_dragPos >= 0) {       // dragging a figure's corner
         const qreal delta = (point.x() - m_dragStartX) * (m_dragCentered ? 2 : 1);
         resizePreview[m_dragPos] = qBound(24.0, m_dragStartWidth + delta, availWidth(m_dragPos));
@@ -1900,6 +1918,21 @@ void Editor::mouseMoveEvent(QMouseEvent *e)
 
 void Editor::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (!m_cellDrag.isNull()) {
+        const QTextBlock head = m_cellDrag.block();
+        const bool dragged = m_cellDragging;
+        const int before = m_dropBefore;
+        m_cellDrag = QTextCursor();
+        m_cellDragging = false;
+        m_dropBefore = -2;
+        viewport()->setCursor(Qt::IBeamCursor);
+        viewport()->update();
+        if (!dragged)
+            languageMenu(head, e->globalPos());
+        else if (before != -2)
+            placeCell(head, before, false);
+        return;
+    }
     if (m_dragPos >= 0) {
         const int pos = m_dragPos;
         const qreal width = resizePreview.value(pos, 0);
@@ -2040,6 +2073,9 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         menu.addAction(icon("media-playback-start"), tr("Run Cell"), this, [this] { runCell(false); });
         menu.addAction(kindOf(head) == Fold ? tr("Show Code") : tr("Hide Code"), this, &Editor::toggleFold);
         menu.addAction(tr("Clear Output"), this, [this] { clearOutputs(false); });
+        menu.addAction(tr("Duplicate Cell"), this, &Editor::duplicateCell);
+        menu.addAction(tr("Move Cell Up"), this, [this] { moveCell(-1); });
+        menu.addAction(tr("Move Cell Down"), this, [this] { moveCell(1); });
         if (kindOf(cur.block()) == Output)
             menu.addAction(tr("Reverse Log"), this, &Editor::reverseOutput);
     }
@@ -2254,6 +2290,27 @@ void Editor::tagRects(const QTextBlock &head, QRectF *play, QRectF *label, QRect
     *play = QRectF(label->left() - h - 2, label->top(), h, h);
 }
 
+// Where a cell let go at a point lands: before or after what is there (a whole
+// cell, table or list, never inside one), whichever half the point is in.
+// -2 for nowhere; `y` is where to draw the line that shows it.
+int Editor::dropTarget(const QPoint &viewportPos, qreal *y) const
+{
+    const QPointF point = docPoint(viewportPos);
+    QTextBlock first, last;
+    unitBounds(cursorForPosition(viewportPos).block(), &first, &last);
+    if (!first.isValid())
+        return -2;
+    QAbstractTextDocumentLayout *layout = document()->documentLayout();
+    const QRectF top = layout->blockBoundingRect(first), bottom = layout->blockBoundingRect(last);
+    if (point.y() < (top.top() + bottom.bottom()) / 2) {
+        *y = top.top();
+        return first.position();
+    }
+    *y = bottom.bottom();
+    const QTextBlock after = last.next();
+    return after.isValid() ? after.position() : -1;
+}
+
 bool Editor::tagAt(const QPoint &viewportPos, QTextBlock *head, int *part) const
 {
     // The tag sits in the band's top padding, so the nearest line may be the
@@ -2294,6 +2351,12 @@ void Editor::paintEvent(QPaintEvent *e)
         paintBoardMarks(p, QRectF(e->rect()).translated(offset), e->rect().top());
     }
     QTextEdit::paintEvent(e);
+    if (m_cellDragging && m_dropBefore != -2) {     // where the dragged cell would land
+        QPainter p(viewport());
+        const qreal y = m_dropY - verticalScrollBar()->value();
+        p.setPen(QPen(palette().highlight().color(), 3, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(12, y), QPointF(viewport()->width() - 12, y));
+    }
 }
 
 void Editor::paintUnder(QPainter &p, const QRectF &clip, int firstVisibleY)

@@ -85,7 +85,7 @@ public:
     // values in the text: done() gets {"ok": bool, "text": "..."} for each, in
     // order. Queued like a cell. False (and nothing done) if there is no
     // session running: nothing has been worked out, so there is nothing new.
-    bool evaluate(const QStringList &exprs, const QString &cwd, std::function<void(const QJsonArray &)> done);
+    bool evaluate(const QStringList &exprs, const QString &cwd, const QString &figdir, std::function<void(const QJsonArray &)> done);
 
     static bool canRun(const QString &info);
     // Queue a cell. done(items, ok) is called when it finishes.

@@ -33,7 +33,7 @@ public:
     QString toMarkdown(bool absolute = false, QSet<QString> *assets = nullptr) const;
     bool save(const QString &path, QString *error = nullptr);
     void showVersion(const QString &text, bool modified);  // the same document as it was at another save (see history.h)
-    QString selectionMarkdown(const QTextCursor &cursor) const;
+    QString selectionMarkdown(const QTextCursor &cursor, bool wholeBlocks = false) const;   // wholeBlocks: as blocks, even just one
     AssetStore &store() { return m_store; }
     const AssetStore &store() const { return m_store; }
     QString frontMatter;
@@ -56,6 +56,16 @@ public:
     QImage mathImage(const QString &tex, bool display, const QColor &color, int width, int height);
     QString cellState(const QTextBlock &block) const;   // "", "queued" or "running"
     void deleteCell(const QTextBlock &head);            // the cell and what it printed (the x on its tag)
+    // A cell and what it printed (pictures too), put somewhere else: before the
+    // block at `before`, or at the end for -1. Moved, or copied (keep). One undo step.
+    bool placeCell(const QTextBlock &head, int before, bool keep);
+    void tagRects(const QTextBlock &head, QRectF *play, QRectF *label, QRectF *close) const;   // the tag on a cell, where its parts are
+    void duplicateCell();
+    void setInk(bool mark, const QString &color);       // text colour (or highlight) of the selection: "#rrggbb", "" for none
+    QString currentInk(bool mark) const;
+    void alignParagraphs(int align);                    // Qt::AlignLeft (none), AlignHCenter, AlignRight, AlignJustify
+    int currentAlignment() const;                               // the cursor's cell, again, just below it
+    void moveCell(int direction);                       // the cursor's cell, past what is above (-1) or below (1)
     QStringList completions();                          // what a code cell offers to finish, where the cursor is
     QString fileAt(const QTextCursor &at) const;        // the file or folder that a cell (or what it printed) names there: its path, or ""
     static bool isTextFile(const QString &path);        // a file, of text, not too long to be a cell
@@ -202,7 +212,6 @@ private:
     // cells
     QRectF bandRect(const QTextBlock &first, const QTextBlock &last) const;
     enum TagPart { TagLabel, TagPlay, TagClose };
-    void tagRects(const QTextBlock &head, QRectF *play, QRectF *label, QRectF *close) const;
     bool tagAt(const QPoint &viewportPos, QTextBlock *head, int *part) const;
     void languageMenu(const QTextBlock &head, const QPoint &globalPos);
     void setCellLanguage(const QTextBlock &head, const QString &lang);
@@ -255,6 +264,14 @@ private:
     int m_dragPos = -1;                             // figure being resized
     qreal m_dragStartX = 0, m_dragStartWidth = 0;
     bool m_dragCentered = false;
+    // a cell dragged by its tag
+    void unitBounds(const QTextBlock &block, QTextBlock *first, QTextBlock *last) const;
+    int dropTarget(const QPoint &viewportPos, qreal *y) const;      // where a cell let go there goes (see placeCell)
+    QTextCursor m_cellDrag;                         // the dragged cell's head; null when no cell is dragged
+    QPoint m_cellDragFrom;
+    bool m_cellDragging = false;                    // moved far enough to be a drag (not a click on the tag)
+    int m_dropBefore = -2;
+    qreal m_dropY = 0;
 };
 
 }  // namespace jot

@@ -1039,6 +1039,159 @@ static void test_terminal()
 // Live values: a Python expression in the text, shown as what it comes to
 // and worked out again whenever cells run. In the file, the value in a span
 // that says what it is of, so other Markdown readers show the value.
+// Duplicate and move a cell: its output comes along, each is one undo step
+static void test_cell_move()
+{
+    Typist d;
+    auto head = [&](int n) { return cellHeads(d.ed.document()).value(n); };
+    auto into = [&](int n) { QTextCursor c(head(n)); d.ed.setTextCursor(c); };
+    const QString doc = "intro\n\n```python\na = 1\n```\n\n```output\n1\n```\n\nmiddle\n\n```bash\necho b\n```\n\n- one\n- two\n\nend\n";
+    d.ed.loadMarkdown(doc);
+
+    into(0);
+    d.ed.duplicateCell();
+    CHECK_EQ(d.md(), QString("intro\n\n```python\na = 1\n```\n\n```output\n1\n```\n\n```python\na = 1\n```\n\n```output\n1\n```\n\nmiddle\n\n```bash\necho b\n```\n\n- one\n- two\n\nend\n"));
+    CHECK(d.tidy());
+    d.ed.undoStep();
+    CHECK_EQ(d.md(), doc);
+
+    into(0);
+    d.ed.moveCell(1);                   // past "middle"
+    CHECK_EQ(d.md(), QString("intro\n\nmiddle\n\n```python\na = 1\n```\n\n```output\n1\n```\n\n```bash\necho b\n```\n\n- one\n- two\n\nend\n"));
+    CHECK(d.tidy());
+    d.ed.moveCell(1);                   // past the other cell, as a whole
+    CHECK_EQ(d.md(), QString("intro\n\nmiddle\n\n```bash\necho b\n```\n\n```python\na = 1\n```\n\n```output\n1\n```\n\n- one\n- two\n\nend\n"));
+    d.ed.moveCell(1);                   // past the whole list
+    CHECK_EQ(d.md(), QString("intro\n\nmiddle\n\n```bash\necho b\n```\n\n- one\n- two\n\n```python\na = 1\n```\n\n```output\n1\n```\n\nend\n"));
+    d.ed.moveCell(1);
+    d.ed.moveCell(1);                   // already last: stays
+    CHECK_EQ(d.md(), QString("intro\n\nmiddle\n\n```bash\necho b\n```\n\n- one\n- two\n\nend\n\n```python\na = 1\n```\n\n```output\n1\n```\n"));
+    CHECK(d.tidy());
+    for (int i = 0; i < 4; ++i)
+        d.ed.undoStep();
+    CHECK_EQ(d.md(), doc);
+
+    into(1);
+    for (int i = 0; i < 4; ++i)
+        d.ed.moveCell(-1);              // to the very top, and no further
+    CHECK_EQ(d.md(), QString("```bash\necho b\n```\n\nintro\n\n```python\na = 1\n```\n\n```output\n1\n```\n\nmiddle\n\n- one\n- two\n\nend\n"));
+    CHECK(d.tidy());
+
+    // by dragging its tag
+    d.ed.loadMarkdown(doc);
+    d.ed.resize(700, 600);
+    QApplication::processEvents();
+    QTextBlock h = head(0);
+    QRectF play, label, close;
+    d.ed.tagRects(h, &play, &label, &close);
+    const QPoint from = label.center().toPoint();
+    const QRectF endRect = d.ed.document()->documentLayout()->blockBoundingRect(d.ed.document()->lastBlock());
+    const QPoint to(from.x(), int(endRect.bottom()) - 3);
+    auto mouse = [&](QEvent::Type type, const QPoint &at) {
+        QMouseEvent e(type, at, d.ed.viewport()->mapToGlobal(at), Qt::LeftButton,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(d.ed.viewport(), &e);
+    };
+    QTimer::singleShot(3000, [] {           // (were it to be taken for a click, the language menu would wait for one)
+        if (QWidget *popup = QApplication::activePopupWidget())
+            popup->close();
+    });
+    mouse(QEvent::MouseButtonPress, from);
+    mouse(QEvent::MouseMove, from + QPoint(0, 10));
+    mouse(QEvent::MouseMove, to);
+    mouse(QEvent::MouseButtonRelease, to);
+    CHECK_EQ(d.md(), QString("intro\n\nmiddle\n\n```bash\necho b\n```\n\n- one\n- two\n\nend\n\n```python\na = 1\n```\n\n```output\n1\n```\n"));
+    CHECK(d.tidy());
+}
+
+// Colour, highlight and alignment: kept in the Markdown as the HTML other readers know
+static void test_formatting()
+{
+    {
+        Typist t;
+        const QString md = "Some <span style=\"color:#c0392b\">red</span> and <span style=\"background-color:#fff3a3\">marked "
+                           "**bold**</span> text.\n";
+        t.ed.loadMarkdown(md);
+        CHECK_EQ(t.md(), md);
+        QTextCursor c(t.ed.document());
+        c.setPosition(6);
+        CHECK_EQ(c.charFormat().stringProperty(PColor), QString("#c0392b"));
+    }
+    {
+        Typist t;                                                   // chosen in the editor
+        t.type("plain words here");
+        QTextCursor c(t.ed.document());
+        c.setPosition(6);
+        c.setPosition(11, QTextCursor::KeepAnchor);
+        t.ed.setTextCursor(c);
+        t.ed.setInk(false, "#1f5fbf");
+        CHECK_EQ(t.md(), QString("plain <span style=\"color:#1f5fbf\">words</span> here\n"));
+        t.ed.setInk(true, "#fff3a3");
+        CHECK_EQ(t.md(), QString("plain <span style=\"color:#1f5fbf\"><span style=\"background-color:#fff3a3\">words</span></span> here\n"));
+        t.ed.setInk(false, QString());
+        t.ed.setInk(true, QString());
+        CHECK_EQ(t.md(), QString("plain words here\n"));
+        t.ed.loadMarkdown(t.md());
+    }
+    {
+        Typist t;
+        const QString md = "<div align=\"center\">\n\n# A Title\n\nCentred, *with* style.\n\n</div>\n\nTo the left.\n\n"
+                           "<div align=\"right\">\n\nRight.\n\n</div>\n";
+        t.ed.loadMarkdown(md);
+        CHECK_EQ(t.md(), md);
+        QApplication::processEvents();
+        const QTextBlock first = t.ed.document()->firstBlock();
+        CHECK(first.blockFormat().alignment() & Qt::AlignHCenter);
+        CHECK(!(first.next().next().blockFormat().alignment() & (Qt::AlignHCenter | Qt::AlignRight)));
+        QTextCursor c(first.next().next());                        // "To the left." justified, by the editor
+        t.ed.setTextCursor(c);
+        t.ed.alignParagraphs(Qt::AlignJustify);
+        CHECK(t.md().contains("</div>\n\n<div align=\"justify\">\n\nTo the left.\n\n</div>\n\n<div align=\"right\">"));
+        CHECK_EQ(t.ed.currentAlignment(), int(Qt::AlignJustify));
+        t.ed.alignParagraphs(Qt::AlignLeft);
+        CHECK_EQ(t.md(), md);
+    }
+}
+
+// A live value that is a picture: a graph shown again, elsewhere in the text
+static void test_live_picture()
+{
+    if (!Kernel::canRun("python"))
+        return;
+    auto until = [](const std::function<bool()> &done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    Typist t;
+    const QString cell = "```python\nimport struct, zlib\n"
+                         "def png(w, h):\n"
+                         "    raw = b''.join(bytes([0]) + bytes([192, 48, 48]) * w for _ in range(h))\n"
+                         "    part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))\n"
+                         "    return bytes([137, 80, 78, 71, 13, 10, 26, 10]) + part(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(raw)) + part(b'IEND', b'')\n"
+                         "class Pic:\n"
+                         "    def _repr_png_(self):\n"
+                         "        return png(40, 20)\n"
+                         "pic = Pic()\n```\n";
+    t.ed.loadMarkdown(cell + "\nThe graph again:\n\n<span data-expr=\"pic\"></span>\n");
+    QTextCursor c(t.ed.document());
+    t.ed.setTextCursor(c);
+    t.ed.runCell(false);
+    CHECK(until([&] { return t.md().contains("<span data-expr=\"pic\"><img src=\""); }));
+    CHECK(t.md().contains("out-"));
+    QTextCursor end(t.ed.document());
+    end.movePosition(QTextCursor::End);
+    end.movePosition(QTextCursor::StartOfBlock);
+    end.movePosition(QTextCursor::NextCharacter);
+    CHECK(end.charFormat().stringProperty(PSrc).startsWith("asset:out-"));
+    CHECK(end.block().blockFormat().alignment() & Qt::AlignHCenter);    // on its own line: centred, as a figure is
+    const QString saved = t.md();
+    t.ed.loadMarkdown(saved);                                           // and read back as the same
+    CHECK_EQ(t.md(), saved);
+}
+
 static void test_live_values()
 {
     auto until = [](const std::function<bool()> &done) {
@@ -3305,6 +3458,9 @@ int main(int argc, char **argv)
         {"welcome", test_welcome},
         {"terminal", test_terminal},
         {"live_values", test_live_values},
+        {"cell_move", test_cell_move},
+        {"formatting", test_formatting},
+        {"live_picture", test_live_picture},
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},

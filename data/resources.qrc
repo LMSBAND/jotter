@@ -52,6 +52,10 @@
     <file>icons/edit-redo.svg</file>
     <file>icons/edit-select-all.svg</file>
     <file>icons/edit-undo.svg</file>
+    <file>icons/format-justify-center.svg</file>
+    <file>icons/format-justify-fill.svg</file>
+    <file>icons/format-justify-left.svg</file>
+    <file>icons/format-justify-right.svg</file>
     <file>icons/format-list-ordered.svg</file>
     <file>icons/format-list-unordered.svg</file>
     <file>icons/format-text-blockquote.svg</file>
