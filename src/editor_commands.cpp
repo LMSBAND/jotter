@@ -687,7 +687,7 @@ void Editor::insertImage(const QImage &image, const QString &alt, qreal pageShar
     ensureCursorVisible();
 }
 
-void Editor::insertTable(int rows, int columns)
+void Editor::insertTable(int rows, int columns, const QStringList &headers)
 {
     QTextCursor c = textCursor();
     if (c.currentTable())
@@ -702,8 +702,11 @@ void Editor::insertTable(int rows, int columns)
         c.insertBlock(QTextBlockFormat(), QTextCharFormat());
     }
     QTextTable *table = jot::insertTable(c, qMax(1, rows), qMax(1, columns));
+    for (int col = 0; col < headers.size() && col < table->columns(); ++col)
+        table->cellAt(0, col).firstCursorPosition().insertText(headers[col]);
     c.endEditBlock();
-    setTextCursor(table->cellAt(0, 0).firstCursorPosition());
+    // (with its header filled in, what comes next is the first line under it)
+    setTextCursor(table->cellAt(headers.isEmpty() || table->rows() < 2 ? 0 : 1, 0).firstCursorPosition());
     ensureCursorVisible();
 }
 

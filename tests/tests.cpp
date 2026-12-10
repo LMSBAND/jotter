@@ -32,6 +32,8 @@
 #include <QDialog>
 #include <QDir>
 #include <QSettings>
+#include <QTextTable>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QFile>
 #include <QFontInfo>
@@ -1580,6 +1582,58 @@ static void test_editor_cells()
         CHECK(d.tidy());
     }
 
+    // a table of commands (its second column is headed Command): what the first column calls a command is typed,
+    // and the command is what is put
+    {
+        Typist d;
+        d.ed.loadMarkdown("| Name | Command | What it does |\n| --- | --- | --- |\n"
+                          "| night wolf | cd ~/game && ./play.sh --night3 | starts at night 3 |\n"
+                          "| steam | cd ~/game && steam/upload.sh \\| tee log | a new build to Steam |\n"
+                          "| nothing yet |  | not a command |\n\n"
+                          "| thing | cost |\n| --- | --- |\n| stew | 4 |\n\n```bash\n\n```\n");
+        QTextCursor c(cellHeads(d.ed.document()).value(0));
+        d.ed.setTextCursor(c);
+        d.type("ni");
+        CHECK_EQ(d.ed.completions().join("|"), QString("cd ~/game && ./play.sh --night3"));     // the line so far, as the start of a name
+        QWidget *list = QApplication::activePopupWidget();
+        CHECK(list);
+        if (auto *view = qobject_cast<QAbstractItemView *>(list))                               // the list says both
+            CHECK_EQ(view->model()->index(0, 0).data().toString(), QString::fromUtf8("night wolf  \xE2\x86\x92  cd ~/game && ./play.sh --night3"));
+        d.type("ght w");
+        CHECK_EQ(d.ed.completions().join("|"), QString("cd ~/game && ./play.sh --night3"));     // a name of two words
+        d.key(Qt::Key_Tab);
+        CHECK(d.md().endsWith("```bash\ncd ~/game && ./play.sh --night3\n```\n"));
+        d.type("\necho ; ste");
+        // a word in the line; and no name is offered as itself
+        CHECK_EQ(d.ed.completions().join("|"), QString("cd ~/game && steam/upload.sh | tee log"));
+        d.key(Qt::Key_Tab);
+        CHECK(d.md().endsWith("```bash\ncd ~/game && ./play.sh --night3\necho ; cd ~/game && steam/upload.sh | tee log\n```\n"));
+        d.type("\nSTEAM");
+        CHECK_EQ(d.ed.completions().join("|"), QString("cd ~/game && steam/upload.sh | tee log"));      // typed whole, and in any case
+        d.key(Qt::Key_Escape);
+        d.type("\nnot");
+        CHECK(d.ed.completions().isEmpty());                // a name with no command beside it; what a command does is not offered
+        d.type("\nstarts");
+        CHECK(d.ed.completions().isEmpty());
+        d.type("\ncd ~/game && st");
+        CHECK(d.ed.completions().contains("cd ~/game && steam/upload.sh | tee log"));           // the command by its own start, as before
+        CHECK(d.tidy());
+
+        // Insert > Table, as one of commands: its header is there, and the cursor under it
+        Typist n;
+        n.ed.insertTable(3, 3, Editor::commandHeaders());
+        n.type("build");
+        n.key(Qt::Key_Tab);
+        n.type("make -j8");
+        CHECK(n.md().startsWith("| Name | Command | What it does |\n| --- | --- | --- |\n| build | make -j8 |"));
+        QTextCursor end = n.ed.textCursor();
+        end.movePosition(QTextCursor::End);
+        n.ed.setTextCursor(end);
+        n.ed.insertCell(QString(), "bash");
+        n.type("bu");
+        CHECK_EQ(n.ed.completions().join("|"), QString("make -j8"));
+    }
+
     // ...and the names of Cell > Environment Variables, as each language reads them
     {
         Typist d;
@@ -2354,6 +2408,35 @@ static void test_window()
         CHECK_EQ(ed->toMarkdown(), want);
         QSettings().remove("env");
         QSettings().remove("passwordPrompt");
+    }
+    // Insert > Table: a table of commands is a kind of table the dialog offers
+    QAction *table = nullptr;
+    for (QAction *a : w.findChildren<QAction *>())
+        if (a->text().remove('&').startsWith("Table"))
+            table = a;
+    CHECK(table);
+    if (table) {
+        bool shown = false;
+        QTimer::singleShot(300, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            shown = true;
+            auto *kind = dialog->findChild<QComboBox *>("kind");
+            CHECK(kind);
+            if (kind)
+                kind->setCurrentIndex(1);
+            const QList<QSpinBox *> spins = dialog->findChildren<QSpinBox *>();
+            CHECK(spins.size() == 2 && !spins.value(1)->isEnabled() && spins.value(1)->value() == 3);
+            dialog->accept();
+        });
+        const QString before = ed->toMarkdown();
+        table->trigger();
+        CHECK(shown);
+        CHECK(ed->toMarkdown().contains("| Name | Command | What it does |\n| --- | --- | --- |\n"));
+        CHECK(ed->textCursor().currentTable() && ed->textCursor().currentTable()->cellAt(ed->textCursor()).row() == 1);
+        ed->undoStep();
+        CHECK_EQ(ed->toMarkdown(), before);
     }
 
     // ...and under a password: sealed in the settings, which nobody else may read, and asked for before they are shown
@@ -4519,7 +4602,63 @@ static void test_recall()
         ed->setTextCursor(c);
         QTest::qWait(700);
         CHECK_EQ(seen->text(), QString());              // nothing has been learned
+        // View > Learned Folders: the folders, and the files that were read in them, down the left side
+        auto *tree = w.findChild<QTreeWidget *>("folderTree");
+        QAction *folders = nullptr;
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->text().remove('&') == "Learned Folders")
+                folders = a;
+        CHECK(tree && folders);
+        if (tree && folders) {
+            CHECK(!tree->isVisible());                  // (not until it is asked for)
+            folders->trigger();
+            CHECK(tree->isVisible());
+            CHECK_EQ(tree->topLevelItemCount(), 1);
+            CHECK_EQ(tree->topLevelItem(0)->text(0), QString("No folder has been learned yet."));
+        }
         w.learnFolder(dir.path());
+        if (tree && folders) {
+            CHECK_EQ(tree->topLevelItemCount(), 1);
+            QTreeWidgetItem *top = tree->topLevelItem(0);
+            CHECK_EQ(top->text(0), QFileInfo(dir.path()).fileName());
+            CHECK(top->isExpanded());                   // the only one
+            QStringList files, order;
+            const std::function<void(QTreeWidgetItem *, const QString &)> walk = [&](QTreeWidgetItem *item, const QString &in) {
+                for (int i = 0; i < item->childCount(); ++i) {
+                    QTreeWidgetItem *child = item->child(i);
+                    const QString path = child->data(0, Qt::UserRole).toString();
+                    if (item == top)
+                        order << (path.isEmpty() ? "dir" : "file");
+                    if (path.isEmpty()) {
+                        walk(child, in + child->text(0) + "/");
+                    } else {
+                        CHECK_EQ(path, dir.path() + "/" + in + child->text(0));
+                        CHECK(QFileInfo(path).isFile());
+                        files << in + child->text(0);
+                    }
+                }
+            };
+            walk(top, QString());
+            CHECK(!files.filter(QRegularExpression("(^|/)game\\.gd$")).isEmpty());
+            CHECK(!files.isEmpty() && files.size() == files.toSet().size());
+            CHECK(order.join(",").indexOf("file,dir") < 0);     // folders before files
+            const QString shots = qEnvironmentVariable("JOTTER_SHOTS");
+            if (!shots.isEmpty()) {
+                tree->expandAll();
+                QTest::qWait(300);
+                w.grab().save(shots + "/folders.png");
+            }
+            // opened further in, it stays so when the folder is learned again
+            if (top->childCount() && top->child(0)->childCount())
+                top->child(0)->setExpanded(true);
+            const QString first = top->childCount() ? top->child(0)->text(0) : QString();
+            const bool was = top->childCount() && top->child(0)->isExpanded();
+            w.learnFolder(dir.path());
+            top = tree->topLevelItem(0);
+            CHECK(top && top->childCount() && top->child(0)->text(0) == first && top->child(0)->isExpanded() == was);
+            folders->trigger();
+            CHECK(!tree->isVisible());
+        }
         CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
         CHECK(seen->toolTip().contains("5 of 5 columns"));
         c.setPosition(ed->document()->findBlockByNumber(2).position() + 11);       // on a name: whose it is, and how much it is used

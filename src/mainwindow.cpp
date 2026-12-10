@@ -742,6 +742,7 @@ void MainWindow::buildUi()
     m_spell->setCheckable(true);
     QAction *shortcuts = view->addAction(QString());        // the list down the left side (set up below)
     QAction *libraries = view->addAction(QString());        // ...and the one down the right
+    QAction *folders = view->addAction(QString());          // ...and the learned folders, down the left as well
     // Asking pip what is out of date asks the network: it can be left to the Libraries list's right-click menu.
     QAction *newer = add(view, tr("Look for &Newer Libraries at Start"), QString(), QKeySequence(), [this](bool on) {
         m_settings.setValue("libraryCheck", on);
@@ -904,6 +905,41 @@ void MainWindow::buildUi()
     connect(m_shortcuts, &QDockWidget::visibilityChanged, shortcuts, [this, shortcuts] { shortcuts->setChecked(!m_shortcuts->isHidden()); });
     m_shortcuts->setVisible(m_settings.value("shortcuts", true).toBool());
     shortcuts->setChecked(!m_shortcuts->isHidden());
+
+    // learned folders: the folders Seen Before has read, and the files in them, down the left
+    // side: a file is opened (in a window of its own, as from anywhere) with a double click
+    m_folders = new QDockWidget(tr("Learned Folders"), this);
+    m_folders->setObjectName("folders");
+    m_folders->setFeatures(QDockWidget::DockWidgetClosable);
+    m_folders->setAllowedAreas(Qt::LeftDockWidgetArea);
+    m_folderTree = new QTreeWidget(m_folders);
+    m_folderTree->setObjectName("folderTree");
+    m_folderTree->setHeaderHidden(true);
+    m_folderTree->setIndentation(14);
+    m_folderTree->setFrameShape(QFrame::NoFrame);
+    m_folderTree->setFocusPolicy(Qt::NoFocus);      // the keys stay with the page
+    m_folderTree->setTextElideMode(Qt::ElideMiddle);
+    m_folders->setWidget(m_folderTree);
+    addDockWidget(Qt::LeftDockWidgetArea, m_folders);
+    connect(m_folderTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
+        const QString file = item->data(0, Qt::UserRole).toString();
+        if (file.isEmpty())
+            return;
+        if (QFileInfo(file).isFile())
+            openThere({file, 0});
+        else
+            statusBar()->showMessage(tr("%1 is not there any more.").arg(QDir::toNativeSeparators(file)), 6000);
+    });
+    folders->setText(tr("Learned &Folders"));
+    folders->setCheckable(true);
+    connect(folders, &QAction::triggered, m_folders, &QWidget::setVisible);
+    connect(m_folders, &QDockWidget::visibilityChanged, folders, [this, folders](bool visible) {
+        folders->setChecked(!m_folders->isHidden());
+        if (visible)
+            fillFolders();
+    });
+    m_folders->setVisible(m_settings.value("folders", false).toBool());
+    folders->setChecked(!m_folders->isHidden());
 
     // libraries: what the Python behind the cells can import, down the right side
     m_libraries = new QDockWidget(tr("Libraries"), this);
@@ -1152,6 +1188,7 @@ void MainWindow::learnFolder(const QString &folder)
     QApplication::restoreOverrideCursor();
     statusBar()->showMessage(said, 8000);
     updateSeen();
+    fillFolders();
 }
 
 void MainWindow::learnAgain()
@@ -1171,6 +1208,7 @@ void MainWindow::learnAgain()
     statusBar()->showMessage(tr("Learned %n folder(s) again: %1 functions and cells.", nullptr, folders.size())
                                  .arg(QLocale().toString(m_recall.places())), 8000);
     updateSeen();
+    fillFolders();
 }
 
 void MainWindow::fillForget()
@@ -1186,6 +1224,7 @@ void MainWindow::fillForget()
                                 m_recall.forget(path);
                                 statusBar()->showMessage(tr("Forgot %1.").arg(QFileInfo(path).fileName()), 5000);
                                 updateSeen();
+                                fillFolders();
                             });
     }
     if (m_forget->isEmpty())
@@ -1279,6 +1318,7 @@ void MainWindow::changeEvent(QEvent *e)
     if (e->type() == QEvent::ActivationChange && isActiveWindow() && m_editor)
         QTimer::singleShot(0, this, [this] {
             relink(false);
+            fillFolders();
             if (keepsFresh)
                 freshen();
         });
@@ -1310,10 +1350,104 @@ void MainWindow::freshen()
             statusBar()->showMessage(*anew == 1 ? tr("Seen Before: a file that changed was read again.")
                                                 : tr("Seen Before: %L1 files that changed were read again.").arg(*anew), 5000);
             updateSeen();
+            fillFolders();
         }
     });
     connect(qApp, &QCoreApplication::aboutToQuit, thread, [thread] { thread->wait(10000); });
     thread->start();
+}
+
+// The tree of View > Learned Folders: each folder that was learned, and under
+// it the files that were read there, in the folders they are in. Made again
+// only when what is learned is not what it shows (what was open stays open).
+void MainWindow::fillFolders()
+{
+    if (!m_folders || m_folders->isHidden())
+        return;
+    m_recall.load();
+    QString now;
+    for (const Recall::Folder &f : m_recall.folders())
+        now += f.path + QChar(0x1f) + QString::number(f.when.toMSecsSinceEpoch()) + QChar(0x1f)
+               + QString::number(f.read.isEmpty() ? f.files.size() : f.read.size()) + QChar(0x1e);
+    if (now == m_foldersShown && m_folderTree->topLevelItemCount())
+        return;
+    m_foldersShown = now;
+    QSet<QString> open;
+    const std::function<void(QTreeWidgetItem *)> note = [&](QTreeWidgetItem *item) {
+        if (item->isExpanded())
+            open.insert(item->data(0, Qt::UserRole + 1).toString());
+        for (int i = 0; i < item->childCount(); ++i)
+            note(item->child(i));
+    };
+    for (int i = 0; i < m_folderTree->topLevelItemCount(); ++i)
+        note(m_folderTree->topLevelItem(i));
+    m_folderTree->clear();
+    if (m_recall.folders().isEmpty()) {
+        auto *none = new QTreeWidgetItem(m_folderTree, {tr("No folder has been learned yet.")});
+        none->setToolTip(0, tr("Cell > Seen Before > Learn a Folder"));
+        none->setFlags(Qt::ItemIsEnabled);
+        return;
+    }
+    const QIcon dirIcon = style()->standardIcon(QStyle::SP_DirIcon), fileIcon = style()->standardIcon(QStyle::SP_FileIcon);
+    for (const Recall::Folder &f : m_recall.folders()) {
+        QStringList files;
+        if (f.read.isEmpty())
+            files = f.files;
+        else
+            for (const Recall::Read &r : f.read)
+                files << r.file;
+        auto *top = new QTreeWidgetItem(m_folderTree, {QFileInfo(f.path).fileName()});
+        QFont bold = m_folderTree->font();
+        bold.setBold(true);
+        top->setFont(0, bold);
+        top->setIcon(0, dirIcon);
+        top->setToolTip(0, tr("%1\n%L2 files, learned %3").arg(QDir::toNativeSeparators(f.path)).arg(files.size())
+                               .arg(QLocale().toString(f.when, QLocale::ShortFormat)));
+        top->setData(0, Qt::UserRole + 1, f.path);
+        QHash<QString, QTreeWidgetItem *> dirs;         // by path in the folder
+        dirs.insert(QString(), top);
+        const std::function<QTreeWidgetItem *(const QString &)> dirItem = [&](const QString &dir) {
+            if (QTreeWidgetItem *known = dirs.value(dir))
+                return known;
+            auto *item = new QTreeWidgetItem(dirItem(dir.contains('/') ? dir.section('/', 0, -2) : QString()), {dir.section('/', -1)});
+            item->setIcon(0, dirIcon);
+            item->setData(0, Qt::UserRole + 1, f.path + "/" + dir);
+            item->setData(0, Qt::UserRole + 2, 0);      // (folders before files)
+            dirs.insert(dir, item);
+            return item;
+        };
+        for (const QString &file : files) {
+            auto *item = new QTreeWidgetItem(dirItem(file.contains('/') ? file.section('/', 0, -2) : QString()), {file.section('/', -1)});
+            item->setIcon(0, fileIcon);
+            item->setData(0, Qt::UserRole, f.path + "/" + file);
+            item->setData(0, Qt::UserRole + 2, 1);
+            item->setToolTip(0, QDir::toNativeSeparators(f.path + "/" + file));
+        }
+        // folders first, then files, each by name
+        const std::function<void(QTreeWidgetItem *)> sort = [&](QTreeWidgetItem *item) {
+            QList<QTreeWidgetItem *> children = item->takeChildren();
+            std::sort(children.begin(), children.end(), [](QTreeWidgetItem *a, QTreeWidgetItem *b) {
+                const int ka = a->data(0, Qt::UserRole + 2).toInt(), kb = b->data(0, Qt::UserRole + 2).toInt();
+                return ka != kb ? ka < kb : a->text(0).compare(b->text(0), Qt::CaseInsensitive) < 0;
+            });
+            item->addChildren(children);
+            for (QTreeWidgetItem *child : children)
+                if (child->childCount())
+                    sort(child);
+        };
+        sort(top);
+    }
+    const std::function<void(QTreeWidgetItem *)> reopen = [&](QTreeWidgetItem *item) {
+        if (open.contains(item->data(0, Qt::UserRole + 1).toString()))
+            item->setExpanded(true);
+        for (int i = 0; i < item->childCount(); ++i)
+            reopen(item->child(i));
+    };
+    for (int i = 0; i < m_folderTree->topLevelItemCount(); ++i)
+        reopen(m_folderTree->topLevelItem(i));
+    // (the first time, with one folder only: open, since there is nothing else to see)
+    if (open.isEmpty() && m_folderTree->topLevelItemCount() == 1)
+        m_folderTree->topLevelItem(0)->setExpanded(true);
 }
 
 void MainWindow::fillTwice()
@@ -2041,6 +2175,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     m_settings.setValue("geometry", saveGeometry());
     m_settings.setValue("shortcuts", !m_shortcuts->isHidden());
     m_settings.setValue("libraries", !m_libraries->isHidden());
+    m_settings.setValue("folders", !m_folders->isHidden());
     clearRecovery();
     delete m_claim;         // the file is nobody's now
     m_claim = nullptr;
@@ -2275,14 +2410,33 @@ void MainWindow::insertTable()
     rows->setValue(3);
     columns->setRange(1, 20);
     columns->setValue(3);
+    // A table of commands is a table like any other, with a header that says
+    // so: the name in its first column, typed in a cell, is offered as the
+    // command in its second (see Editor::catalog).
+    auto *kind = new QComboBox(&dialog);
+    kind->setObjectName("kind");
+    kind->addItem(tr("Plain"));
+    kind->addItem(tr("Commands: what you call it, the command, what it does"));
+    auto *hint = new QLabel(tr("Type a name from the first column in a code cell, and the command beside it is offered."), &dialog);
+    hint->setWordWrap(true);
+    hint->setVisible(false);
+    form->addRow(tr("Kind:"), kind);
     form->addRow(tr("Rows (the first is the header):"), rows);
     form->addRow(tr("Columns:"), columns);
+    form->addRow(hint);
+    connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, [columns, hint](int index) {
+        columns->setEnabled(index == 0);
+        if (index == 1)
+            columns->setValue(3);
+        hint->setVisible(index == 1);
+    });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() == QDialog::Accepted)
-        m_editor->insertTable(rows->value(), columns->value());
+        m_editor->insertTable(kind->currentIndex() == 1 ? qMax(2, rows->value()) : rows->value(), columns->value(),
+                              kind->currentIndex() == 1 ? Editor::commandHeaders() : QStringList());
 }
 
 void MainWindow::insertPlot()

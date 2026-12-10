@@ -982,6 +982,24 @@ namespace {
 bool nameChar(QChar ch) { return ch.isLetterOrNumber() || ch == '_'; }
 }
 
+// A table of commands: one whose second column is headed "Command". What is
+// in the first column is what the user calls the command beside it. Typed in a
+// cell, that name is offered; taken, it is the command that is put there.
+static bool commandTable(QTextTable *table)
+{
+    if (!table || table->columns() < 2 || table->rows() < 2)
+        return false;
+    const QTextTableCell head = table->cellAt(0, 1);
+    QTextCursor c = head.firstCursorPosition();
+    c.setPosition(head.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+    return c.selectedText().trimmed().compare(QLatin1String("command"), Qt::CaseInsensitive) == 0;
+}
+
+QStringList Editor::commandHeaders()
+{
+    return {tr("Name"), QStringLiteral("Command"), tr("What it does")};
+}
+
 void Editor::catalog()
 {
     if (m_catalogRevision == document()->revision())
@@ -989,6 +1007,37 @@ void Editor::catalog()
     m_catalogRevision = document()->revision();
     m_phrases.clear();
     m_words.clear();
+    m_commands.clear();
+    QSet<QTextTable *> tables;
+    QSet<int> notPhrases;       // blocks of a table of commands that are not a command: names, and what is said of them
+    for (QTextBlock b = document()->firstBlock(); b.isValid(); b = b.next()) {
+        QTextTable *table = tableOf(b);
+        if (!table || tables.contains(table))
+            continue;
+        tables.insert(table);
+        if (!commandTable(table))
+            continue;
+        auto textOf = [](const QTextTableCell &cell) {
+            QTextCursor c = cell.firstCursorPosition();
+            c.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+            return c.selectedText().replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n').trimmed();
+        };
+        for (int row = 0; row < table->rows(); ++row) {
+            for (int col = 0; col < table->columns(); ++col) {
+                if (row > 0 && col == 1)
+                    continue;
+                const QTextTableCell cell = table->cellAt(row, col);
+                for (QTextBlock in = cell.firstCursorPosition().block(); in.isValid(); in = in.next()) {
+                    notPhrases.insert(in.blockNumber());
+                    if (in == cell.lastCursorPosition().block())
+                        break;
+                }
+            }
+            const QString name = textOf(table->cellAt(row, 0)), command = textOf(table->cellAt(row, 1));
+            if (row > 0 && !name.isEmpty() && !command.isEmpty() && !command.contains(QChar::ObjectReplacementCharacter))
+                m_commands.append({name, command});
+        }
+    }
     QSet<QString> seenPhrase, seenWord;
     static const QRegularExpression name(QStringLiteral(R"([^\W\d]\w{2,})"), QRegularExpression::UseUnicodePropertiesOption);
     auto code = [&](const QString &text) {          // a line of code: offered whole, and name by name
@@ -1021,7 +1070,7 @@ void Editor::catalog()
             for (const QTextFragment &f : fragments(b))
                 if (stylesOf(f.charFormat()) & CodeSpan)
                     code(f.text());
-            if (tableOf(b) && !b.text().contains(QChar::ObjectReplacementCharacter)) {       // a table of commands, say
+            if (tableOf(b) && !notPhrases.contains(b.blockNumber()) && !b.text().contains(QChar::ObjectReplacementCharacter)) {     // a table of commands, say
                 const QString cell = b.text().trimmed();
                 if (cell.size() >= 3 && cell.size() <= 200 && !seenPhrase.contains(cell)) {
                     seenPhrase.insert(cell);
@@ -1050,7 +1099,7 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
             if (kindOf(b) != kind || b == block || known.size() <= text.size() || !known.startsWith(text) || seen.contains(known))
                 continue;
             seen.insert(known);
-            out.append({known, col});
+            out.append({known, col, QString()});
         }
         return out;
     }
@@ -1060,6 +1109,36 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
         return out;             // in the middle of a name
     catalog();
     QSet<QString> seen;
+    // What a table of commands calls a command: its name is what is typed (as
+    // the line so far, or the word), the command is what is put.
+    {
+        int lead = 0;
+        while (lead < col && text[lead].isSpace())
+            ++lead;
+        const QString line = text.mid(lead, col - lead);
+        int start = col;
+        while (start > 0 && nameChar(text[start - 1]))
+            --start;
+        const QString word = text.mid(start, col - start);
+        for (const Command &known : m_commands) {
+            int replaces = 0;
+            if (col == text.size() && line.size() >= 2 && known.name.startsWith(line, Qt::CaseInsensitive))
+                replaces = line.size();
+            else if (word.size() >= 2 && known.name.startsWith(word, Qt::CaseInsensitive))
+                replaces = word.size();
+            else
+                continue;
+            if (seen.contains(known.command))
+                continue;
+            seen.insert(known.command);
+            QString shown = known.command.section('\n', 0, 0);
+            if (shown.size() > 70 || shown.size() < known.command.size())
+                shown = shown.left(70) + QChar(0x2026);
+            out.append({known.command, replaces, known.name + QStringLiteral("  \u2192  ") + shown});
+            if (out.size() == 8)
+                break;
+        }
+    }
     // The variables of Cell > Environment Variables, as the cell's language
     // reads them: after what already says it is one ($, ${, $env:, %, or a
     // quote in Python), the name; otherwise the whole of it ($NAME,
@@ -1112,7 +1191,7 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
                     offer = name + suffix;
                 if (!seen.contains(offer)) {
                     seen.insert(offer);
-                    out.append({offer, int(typed.size())});
+                    out.append({offer, int(typed.size()), QString()});
                 }
             }
         }
@@ -1126,7 +1205,7 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
         for (const QString &phrase : m_phrases) {
             if (phrase.size() > line.size() && phrase.startsWith(line, Qt::CaseInsensitive) && !seen.contains(phrase)) {
                 seen.insert(phrase);
-                out.append({phrase, int(line.size())});
+                out.append({phrase, int(line.size()), QString()});
                 if (out.size() == 5)
                     break;
             }
@@ -1141,7 +1220,7 @@ QVector<Editor::Completion> Editor::completionsAt(const QTextCursor &c)
         for (const QString &known : m_words) {
             if (known.size() > word.size() && known.startsWith(word, Qt::CaseInsensitive) && !seen.contains(known)) {
                 seen.insert(known);
-                out.append({known, int(word.size())});
+                out.append({known, int(word.size()), QString()});
                 if (out.size() == 8)
                     break;
             }
@@ -1209,7 +1288,7 @@ void Editor::suggest(QKeyEvent *e)
     }
     QStringList texts;
     for (const Completion &c : m_completions)
-        texts << c.text;
+        texts << (c.label.isEmpty() ? c.text : c.label);
     m_offered->setStringList(texts);
     m_completer->setCompletionPrefix(QString());
     QAbstractItemView *list = m_completer->popup();

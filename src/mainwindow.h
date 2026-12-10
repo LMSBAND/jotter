@@ -153,6 +153,10 @@ private:
     QPushButton *m_noticeButton = nullptr;
     QWidget *m_findBar = nullptr;
     QDockWidget *m_shortcuts = nullptr, *m_libraries = nullptr;
+    QDockWidget *m_folders = nullptr;   // the folders that were learned, and the files in them: View > Learned Folders
+    QTreeWidget *m_folderTree = nullptr;
+    QString m_foldersShown;             // what the tree was made from: it is made again when that is not what is learned now
+    void fillFolders();
     QTreeWidget *m_libraryList = nullptr;
     QLabel *m_libraryPython = nullptr;
     QLineEdit *m_libraryFind = nullptr;

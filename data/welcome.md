@@ -12,6 +12,8 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 - [ ] **Seen Before knows lines**: a piece of a function, or what stands between functions, is found in a learned folder as readily as a whole function
 - [ ] **Names**: with the cursor on a name in a cell, the foot of the window says whose it is and how much it is used; a click opens the file there
 - [ ] **What Is There Twice**: Cell > Seen Before lists the code a learned folder has more than once
+- [ ] **A table of commands**: Insert > Table, Kind: Commands. Type what you call a command in a code cell, Tab, and the command is there
+- [ ] **View > Learned Folders**: the folders Seen Before has learned and their files, down the left side; double-click one to open it
 - [ ] **A file an error names** (`plot.py:12:`) opens at that line: Ctrl+click it
 - [ ] **Memes**: Insert > Meme (Ctrl+Alt+M). Popular templates or your own picture, text boxes you drag about, a size for each, cropping
 - [ ] **Pictures**: right-click one for Picture Size, Copy Picture and Save Picture As (JPG or PNG)
@@ -314,6 +316,14 @@ Insert > Table makes one. Tab walks its cells and adds a row at the end; right-c
 | Try a table | |
 
 - [ ] Tab past the last cell to add a row
+
+A **table of commands** is a table whose second column is headed Command (Insert > Table, Kind: Commands). The first column is what you call each one. Type that name in a code cell and the command beside it is offered: Tab puts the command, not the name.
+
+| Name | Command | What it does |
+| --- | --- | --- |
+| whats here | ls -la | lists this folder |
+
+- [ ] In a bash cell type `wh` and press Tab
 
 ## Saving, history, and crashes
 

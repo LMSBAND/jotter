@@ -116,7 +116,8 @@ public slots:
     void insertCell(const QString &code = QString(), const QString &lang = QString(), bool run = false);
     void insertImageFile(const QString &path);
     void insertImage(const QImage &image, const QString &alt = QString(), qreal pageShare = 0);
-    void insertTable(int rows, int columns);
+    void insertTable(int rows, int columns, const QStringList &headers = QStringList());
+    static QStringList commandHeaders();            // the header of a table of commands
     void tableOp(const QString &op);        // row-above row-below col-left col-right del-row del-col del-table
     void editMath(bool display = false);    // the formula at the cursor, or a new one
     void editValue();                       // the live value at the cursor, or a new one
@@ -214,7 +215,7 @@ private:
     void layoutPage();
 
     // finishing what is typed in a code cell, from what the document already holds
-    struct Completion { QString text; int replaces; };  // replaces: how many characters before the cursor it stands for
+    struct Completion { QString text; int replaces; QString label; };   // replaces: how many characters before the cursor it stands for; label: what the list shows, if not the text
     void catalog();
     QVector<Completion> completionsAt(const QTextCursor &c);
     bool completionKey(QKeyEvent *e);
@@ -283,6 +284,8 @@ private:
     QStringListModel *m_offered = nullptr;
     QVector<Completion> m_completions;              // what the list is showing
     QStringList m_phrases, m_words;                 // the catalogue: whole lines and commands, single names
+    struct Command { QString name, command; };      // ...and what the document's tables of commands call a command
+    QVector<Command> m_commands;
     int m_catalogRevision = -1;
     int m_dragPos = -1;                             // figure being resized
     qreal m_dragStartX = 0, m_dragStartWidth = 0;
