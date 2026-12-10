@@ -725,10 +725,26 @@ void MainWindow::buildUi()
     botPicture->setStyleSheet("background: transparent;");
     movie->start();
     connect(bot, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
-    if (!menuBar()->isNativeMenuBar())
-        menuBar()->setCornerWidget(bot, Qt::TopRightCorner);
+    // NOTICE beside it, a button like the menus are (as at the top of Bridge
+    // Burner). A Mac's menus are not in the window: there the shakebot's corner
+    // is the one over the page's desk, and NOTICE is at the foot.
+    m_noticeButton = new QPushButton(tr("Notice"), this);
+    m_noticeButton->setObjectName("notice");
+    m_noticeButton->setFocusPolicy(Qt::NoFocus);
+    m_noticeButton->setCursor(Qt::PointingHandCursor);
+    connect(m_noticeButton, &QPushButton::clicked, this, &MainWindow::showNotice);
+    if (!menuBar()->isNativeMenuBar()) {
+        auto *corner = new QWidget(menuBar());
+        corner->setStyleSheet("background: transparent;");
+        auto *row = new QHBoxLayout(corner);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(12);
+        row->addWidget(m_noticeButton);
+        row->addWidget(bot);
+        menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
+    }
     else
-        new Corner(bot, centralWidget());   // (a Mac's menus are not in the window: the corner is the one over the page's desk)
+        new Corner(bot, centralWidget());
 
     // toolbar: the things reached for while writing
     QToolBar *bar = addToolBar(tr("Tools"));
@@ -906,14 +922,11 @@ void MainWindow::buildUi()
     statusBar()->addPermanentWidget(m_seen);
     statusBar()->addPermanentWidget(m_kernel);
     statusBar()->addPermanentWidget(m_words);
-    // The NOTICE every LMS plugin has in its corner, in the same colours.
-    m_noticeButton = new QPushButton(tr("NOTICE"), this);
-    m_noticeButton->setObjectName("notice");
-    m_noticeButton->setFocusPolicy(Qt::NoFocus);
-    m_noticeButton->setCursor(Qt::PointingHandCursor);
-    m_noticeButton->setStyleSheet("QPushButton { background: #99804d; color: black; border: 0; padding: 1px 7px; font-size: 8pt; }");
-    statusBar()->addPermanentWidget(m_noticeButton);
-    connect(m_noticeButton, &QPushButton::clicked, this, &MainWindow::showNotice);
+    if (menuBar()->isNativeMenuBar()) {     // (see where it is made)
+        m_noticeButton->setText(tr("NOTICE"));
+        m_noticeButton->setStyleSheet("QPushButton { background: #99804d; color: black; border: 0; padding: 1px 7px; font-size: 8pt; }");
+        statusBar()->addPermanentWidget(m_noticeButton);
+    }
     connect(m_editor->kernel(), &Kernel::stateChanged, this, [this](const QString &state) {
         m_kernel->setText(state == "busy" ? tr("Python: running…") : state == "idle" ? tr("Python: ready") : QString());
     });

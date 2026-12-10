@@ -44,9 +44,13 @@ QString chrome()
     return QStringLiteral(R"(
 QMainWindow { background: #1a1a2e; }
 QMenuBar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #008080, stop:1 #16213e); color: #FFFFFF;
-           border-bottom: 3px solid #00FFFF; padding: 4px 8px; min-height: 40px; font-family: "%1"; font-weight: bold; }
-QMenuBar::item { background: transparent; padding: 6px 12px; border: 2px solid transparent; }
-QMenuBar::item:selected, QMenuBar::item:pressed { background: #FF00FF; border-color: #FFFFFF; }
+           border-bottom: 3px solid #00FFFF; padding: 4px 8px; font-family: "%1"; font-weight: bold; }
+QMenuBar::item { background: transparent; color: #FFFFFF; border: 2px solid #FFFFFF; padding: 4px 14px; margin: 9px 5px; }
+QMenuBar::item:selected { background: #FF00FF; }
+QMenuBar::item:pressed { background: #00FFFF; color: #000000; border-color: #00FFFF; }
+QMenuBar QPushButton#notice { background: transparent; color: #FFFFFF; border: 2px solid #FFFFFF; padding: 4px 14px; font-family: "%1"; font-weight: bold; }
+QMenuBar QPushButton#notice:hover { background: #FF00FF; }
+QMenuBar QPushButton#notice:pressed { background: #00FFFF; color: #000000; border-color: #00FFFF; }
 QMenu { background: #16213e; color: #00FFFF; border: 2px solid #00FFFF; padding: 4px; font-family: "%1"; }
 QMenu::item { padding: 5px 26px 5px 30px; background: transparent; }
 QMenu::item:selected { background: #FF00FF; color: #FFFFFF; }
