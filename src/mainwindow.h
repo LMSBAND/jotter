@@ -2,6 +2,7 @@
 #pragma once
 
 #include "recall.h"
+#include <QElapsedTimer>
 
 #include <QHash>
 #include <QJsonObject>
@@ -32,6 +33,12 @@ public:
     MainWindow();
     ~MainWindow() override;
     void open(const QString &path);     // a file that does not exist yet becomes a new document with that name
+    void goToLine(int line);            // of the file that is open, if it is code (jotter file --line 212)
+    // What a learned folder has more than once, as a document to read (see Recall::copies).
+    QString copiesReport(const QString &folder);
+    // Whether windows keep the learned folders as they are now, by themselves (the tests do not: they say when).
+    static bool keepsFresh;
+    void freshen();                     // read again what has changed in them, behind the window's back
     bool offerRecovery();               // after a crash: bring back the unsaved, untitled documents (false: there were none)
     void welcome(bool always);          // the welcome tour (data/welcome.md): once for each version, or whenever asked
     void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
@@ -131,6 +138,15 @@ private:
     QTimer m_recoveryTimer, m_wordTimer, m_seenTimer;
     Recall m_recall;                    // code seen before: the folders that were learned
     QLabel *m_seen = nullptr;           // where the cursor's cell was seen, at the foot of the window
+    QLabel *m_named = nullptr;          // ...and whose the name under the cursor is
+    struct There { QString file; int line = 0; };
+    There m_seenAt, m_namedAt;          // what a click on each of them opens
+    QAction *m_freshOn = nullptr;
+    QMenu *m_twice = nullptr;
+    bool m_freshening = false;
+    QElapsedTimer m_freshened;          // since the learned folders were last looked through
+    void fillTwice();
+    void openThere(const There &there);
     bool m_toldMissing = false;         // that a linked cell's folder is not on this machine: said once a document
     QAction *m_seenOn = nullptr;
     QMenu *m_forget = nullptr;

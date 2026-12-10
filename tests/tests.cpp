@@ -1649,6 +1649,27 @@ static void test_editor_structure()
     t.ed.setTextCursor(c);
     t.key(Qt::Key_Backspace);
     CHECK_EQ(t.md(), QString("Above\n\n```python\na = 1\n```\n\n```python\nb = 2\n```\n\nBelow\n"));
+    // Backspace held down in a cell empties it and stops at its start: the cell stays, and so does what is above it
+    {
+        const QVector<QTextBlock> heads = cellHeads(t.ed.document());
+        QTextCursor in(heads[1]);
+        in.movePosition(QTextCursor::EndOfBlock);
+        t.ed.setTextCursor(in);
+        for (int i = 0; i < 12; ++i)
+            t.key(Qt::Key_Backspace);
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
+        CHECK_EQ(kindOf(t.ed.textCursor().block()), Code);
+        CHECK_EQ(t.ed.textCursor().block().text(), QString());
+        CHECK_EQ(cellHeads(t.ed.document())[0].text(), QString("a = 1"));
+        t.type("b = 2");
+        CHECK_EQ(t.md(), QString("Above\n\n```python\na = 1\n```\n\n```python\nb = 2\n```\n\nBelow\n"));
+        QTextCursor first(cellHeads(t.ed.document())[0]);     // and at the start of a full one, nothing moves
+        t.ed.setTextCursor(first);
+        for (int i = 0; i < 3; ++i)
+            t.key(Qt::Key_Backspace);
+        CHECK_EQ(t.ed.textCursor().position(), first.position());
+        CHECK_EQ(t.md(), QString("Above\n\n```python\na = 1\n```\n\n```python\nb = 2\n```\n\nBelow\n"));
+    }
     // Delete at the end of "Above" must not pull code into prose
     c = QTextCursor(t.ed.document()->firstBlock());
     c.movePosition(QTextCursor::EndOfBlock);
@@ -3529,6 +3550,30 @@ static void tryRecall(const QStringList &folders)
         all.learn(folder, &said);
         std::printf("  %s\n", qPrintable(said));
     }
+    // keeping them as they are now, and what each has twice
+    {
+        QElapsedTimer timer;
+        timer.start();
+        const int anew = all.refresh();
+        std::printf("  looked through for what changed: %d files read again, %.0f ms\n", anew, double(timer.elapsed()));
+        for (const Recall::Folder &f : all.folders()) {
+            timer.restart();
+            const QVector<Recall::Copies> copies = all.copies(f.path);
+            int spare = 0;
+            for (const Recall::Copies &c : copies)
+                spare += c.lines * (c.places.size() - 1);
+            std::printf("  %s: %d pieces there twice or more, %d lines to spare, %.0f ms\n", qPrintable(QFileInfo(f.path).fileName()), copies.size(), spare,
+                        double(timer.elapsed()));
+            for (int i = 0; i < copies.size() && i < 4; ++i) {
+                QStringList at;
+                for (const Recall::Copies::At &p : copies[i].places.mid(0, 3))
+                    at << QString("%1:%2 %3").arg(p.file).arg(p.from).arg(p.name);
+                std::printf("      %d lines x %d: %s\n", copies[i].lines, copies[i].places.size(), qPrintable(at.join("; ")));
+            }
+        }
+        if (qEnvironmentVariableIsSet("JOTTER_RECALL_TWICE"))
+            return;
+    }
     // lines taken from anywhere in a file, whatever they are part of
     enum How { AsWritten, Blind, OneOut, OneIn };
     struct Piece { QString text, lang, folder, file; int from, to; };
@@ -4113,6 +4158,42 @@ static void test_recall()
         CHECK(r.learn(code.path() + "/work", &heard));
         CHECK(heard.contains("15 functions and cells in 5 files"));
 
+        // asked from a command line (`jotter --seen`), as Claude does from a claude cell
+        {
+            const QString work = code.path() + "/work";
+            put("elsewhere/copy.cpp", pedal);                   // the same file, not in a learned folder
+            const QString copy = code.path() + "/elsewhere/copy.cpp";
+            QString said = seenSaid(r, QString());
+            CHECK(said.contains(work + ": 5 files, 15 functions and cells, "));
+            said = seenSaid(r, copy);
+            if (qEnvironmentVariableIsSet("JOTTER_SEEN_SAID"))
+                std::printf("%s", qPrintable(said));
+            CHECK(said.contains(copy + ":"));
+            CHECK(said.contains(": seen before at " + work + "/src/pedal.cpp:"));
+            CHECK(said.contains(" functions in " + copy + "."));
+            CHECK(said.contains("Its names may have been changed."));
+            said = seenSaid(r, work + "/src/pedal.cpp");        // its own places do not count
+            CHECK(said.contains("nothing in it was seen anywhere else"));
+            said = seenSaid(r, copy + ":5-8");                  // lines, between functions
+            CHECK(said.contains(copy + ", lines 5 to 8: seen before at " + work + "/src/pedal.cpp:5 to line 8"));
+            said = seenSaid(r, work + "/src/pedal.cpp:5-8");
+            CHECK(said.contains("not seen anywhere else"));
+            said = seenSaid(r, "-", pedal.section('\n', 4, 7), "cpp");
+            CHECK(said.startsWith("Seen before at " + work + "/src/pedal.cpp:5 to line 8"));
+            CHECK_EQ(seenSaid(r, "-", "int nothing_like_it = 12345;\n", "cpp"), QString("Not seen before in the learned folders.\n"));
+            said = seenSaid(r, "Pedal");                        // a name
+            CHECK(said.contains("class Pedal: " + work + "/src/pedal.cpp:10"));
+            CHECK(said.contains("Used on "));
+            CHECK(seenSaid(r, "nobody_has_this_name").startsWith("Nothing in the learned folders is called nobody_has_this_name"));
+            CHECK_EQ(seenSaid(r, "no/such/file.cpp"), QString("There is no file no/such/file.cpp.\n"));
+            put("elsewhere/notes.md", "Notes.\n\n```cpp\n" + pedal + "```\n\n```output\n" + pedal + "```\n");
+            said = seenSaid(r, code.path() + "/elsewhere/notes.md");
+            CHECK(said.contains("notes.md:4 (cpp cell): seen before at " + work + "/src/pedal.cpp:"));
+            CHECK(said.contains("1 of the 1 cells in "));
+            Recall none(code.path() + "/none.dat");
+            CHECK(seenSaid(none, copy).startsWith("Jotter has not learned any folder yet"));
+        }
+
         // every line of code is a place too; a brace alone, a comment, an empty line are not
         {
             const QVector<Recall::Line> lines = Recall::readLines(pedal, "cpp");
@@ -4249,6 +4330,143 @@ static void test_recall()
             CHECK(before.where(blocks, "cpp").sure);                                // its functions, as ever
             CHECK(!before.where(pedal.section('\n', 23, 26), "cpp").sure);         // no lines until it is learned again
             CHECK(before.known("Pedal").lines == 0);
+            CHECK_EQ(before.refresh(), 5);                                          // ...which, kept as it is now, it is: all of it
+            CHECK(before.where(pedal.section('\n', 23, 26), "cpp").part);
+            CHECK_EQ(before.refresh(), 0);
+        }
+
+        // kept as it is now: only the files that changed are read again
+        {
+            QTemporaryDir now;
+            auto set = [&](const QString &name, const QString &text) {
+                QDir().mkpath(QFileInfo(now.path() + "/" + name).absolutePath());
+                QFile f(now.path() + "/" + name);
+                CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                f.write(text.toUtf8());
+            };
+            set("work/pedal.cpp", pedal);
+            set("work/kernel.cpp", cpp);
+            set("work/run.sh", sh);
+            set("work/README.md", "# Nothing to run\n\nWords only.\n");
+            Recall f(now.path() + "/kept.dat");
+            CHECK(f.learn(now.path() + "/work"));
+            const int places = f.places();
+            const QDateTime when = f.folders().first().when;
+            CHECK_EQ(f.folders().first().read.size(), 4);       // the one with nothing in it too: it is not read again either
+            CHECK_EQ(f.refresh(), 0);
+            CHECK(f.folders().first().when == when);            // nothing changed: nothing written
+            const QString added = "int added(int first, int second)\n{\n    if (first > second)\n        return first - second;\n    return second * 2;\n}\n";
+            set("work/pedal.cpp", pedal + "\n" + added);       // one changed,
+            set("work/worker.R", rcode);                        // one new,
+            QFile::remove(now.path() + "/work/run.sh");         // one gone
+            CHECK_EQ(f.refresh(), 3);
+            CHECK_EQ(f.places(), places + 1 + 4 - 3);
+            Recall::Answer a2 = f.where(added, "cpp");
+            CHECK(a2.sure);
+            CHECK_EQ(a2.name, QString("added"));
+            CHECK_EQ(a2.line, 30);
+            CHECK(f.where(rcode.section('\n', 2, 7), "r").sure);
+            CHECK(!f.where(sh.section('\n', 3, 5), "bash").sure);
+            a2 = f.where(blocks, "cpp");                        // what did not change is as it was learned
+            CHECK(a2.sure);
+            CHECK_EQ(a2.file, QString("kernel.cpp"));
+            CHECK_EQ(a2.line, 14);
+            CHECK(f.where(pedal.section('\n', 23, 26), "cpp").part);
+            CHECK_EQ(f.known("Pedal").lines, 3);
+            CHECK_EQ(f.known("blocksOf").defined.size(), 1);
+            CHECK_EQ(f.refresh(), 0);
+            Recall other(now.path() + "/kept.dat");             // ...and it is in the file, for the other windows
+            CHECK(other.load());
+            CHECK(other.where(added, "cpp").sure);
+        }
+
+        // what a folder has twice
+        {
+            QTemporaryDir twice;
+            auto set = [&](const QString &name, const QString &text) {
+                QDir().mkpath(QFileInfo(twice.path() + "/" + name).absolutePath());
+                QFile f(twice.path() + "/" + name);
+                CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                f.write(text.toUtf8());
+            };
+            const QString includes = "#include <QString>\n#include <QStringList>\n#include <QVector>\n#include <QHash>\n#include <QSet>\n#include <QMap>\n#include <QList>\n\n";
+            const QString body =
+                "    QStringList parts = text.split(',');\n"
+                "    for (QString &part : parts)\n"
+                "        part = part.trimmed().toLower();\n"
+                "    parts.removeAll(QString());\n"
+                "    std::sort(parts.begin(), parts.end());\n"
+                "    if (parts.size() > limit)\n"
+                "        parts = parts.mid(0, limit);\n"
+                "    return parts.join(\", \");\n";
+            set("lib/x.cpp", includes + "QString tidy(const QString &text, int limit)\n{\n" + body + "}\n");
+            set("lib/sub/y.cpp", includes + "static QString cleaned(const QString &text, int limit)\n{\n" + body + "}\n\nint other() { return 3; }\n");
+            set("lib/z.cpp", "int alone(int a)\n{\n    int b = a * 2;\n    b += 3;\n    return b;\n}\n");
+            Recall f(twice.path() + "/kept.dat");
+            CHECK(f.learn(twice.path() + "/lib"));
+            const QVector<Recall::Copies> copies = f.copies(twice.path() + "/lib");
+            CHECK_EQ(copies.size(), 1);                         // the eight lines; not the list of #includes, which says nothing
+            if (copies.size() == 1) {
+                CHECK_EQ(copies[0].lines, 8);
+                CHECK_EQ(copies[0].places.size(), 2);
+                CHECK_EQ(copies[0].places.value(0).file, QString("sub/y.cpp"));
+                CHECK_EQ(copies[0].places.value(0).name, QString("cleaned"));
+                CHECK_EQ(copies[0].places.value(0).from, 11);
+                CHECK_EQ(copies[0].places.value(0).to, 18);
+                CHECK_EQ(copies[0].places.value(1).file, QString("x.cpp"));
+                CHECK_EQ(copies[0].places.value(1).name, QString("tidy"));
+            }
+            CHECK(f.copies(twice.path() + "/lib", 9).isEmpty());
+            CHECK(f.copies(twice.path() + "/nowhere").isEmpty());
+
+            // ...as a document to read, its places links to the lines
+            Recall(QString()).learn(twice.path() + "/lib");
+            MainWindow w;
+            const QString report = w.copiesReport(twice.path() + "/lib");
+            CHECK(report.startsWith("# Twice in lib\n"));
+            CHECK(report.contains("1 pieces of code") && report.contains("8 lines that are somewhere else as well"));
+            CHECK(report.contains("## 1. 8 lines, in 2 places\n"));
+            CHECK(report.contains("- [sub/y.cpp, lines 11 to 18](file://" + twice.path() + "/lib/sub/y.cpp#L11), in cleaned\n"));
+            CHECK(report.contains("```cpp\nQStringList parts = text.split(',');\nfor (QString &part : parts)\n    part = part.trimmed().toLower();\n"));
+            CHECK(w.copiesReport(twice.path() + "/nowhere").isEmpty());
+            // a link to a line of a file is that file in a window of its own, at the line; so is a file an error names
+            auto *ed = w.findChild<Editor *>();
+            QString asked;
+            int askedLine = -1;
+            QObject::connect(ed, &Editor::editRequested, [&](const QString &path, int line) { asked = path; askedLine = line; });
+            ed->followLink("file://" + twice.path() + "/lib/sub/y.cpp#L11");
+            CHECK_EQ(asked, twice.path() + "/lib/sub/y.cpp");
+            CHECK_EQ(askedLine, 11);
+            ed->loadMarkdown("```bash\nmake\n```\n\n```output\n" + twice.path() + "/lib/x.cpp:14:9: error: no such thing\nsee " + twice.path() + "/lib/z.cpp.\n```\n");
+            QTextCursor at(ed->document());
+            for (QTextBlock b = ed->document()->firstBlock(); b.isValid(); b = b.next()) {
+                if (b.text().contains("x.cpp:14"))
+                    at.setPosition(b.position() + b.text().indexOf("x.cpp") + 2);
+            }
+            int line = -1;
+            CHECK_EQ(ed->fileAt(at, &line), twice.path() + "/lib/x.cpp");
+            CHECK_EQ(line, 14);
+            for (QTextBlock b = ed->document()->firstBlock(); b.isValid(); b = b.next()) {
+                if (b.text().contains("z.cpp"))
+                    at.setPosition(b.position() + b.text().indexOf("z.cpp") + 2);
+            }
+            CHECK_EQ(ed->fileAt(at, &line), twice.path() + "/lib/z.cpp");
+            CHECK_EQ(line, 0);
+            ed->document()->setModified(false);
+
+            // the window keeps what was learned as it is now, behind its back
+            set("lib/z.cpp", "int alone(int a)\n{\n    int b = a * 2;\n    b += 3;\n    return b;\n}\n\n"
+                             "int lately(int a, int b)\n{\n    while (a < b)\n        a += b / 2;\n    return a - b;\n}\n");
+            w.freshen();
+            QElapsedTimer t;
+            t.start();
+            while (!w.statusBar()->currentMessage().contains("read again") && t.elapsed() < 15000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            CHECK_EQ(w.statusBar()->currentMessage(), QString("Seen Before: a file that changed was read again."));
+            Recall kept{QString()};
+            CHECK(kept.load());
+            CHECK(kept.where("int lately(int a, int b)\n{\n    while (a < b)\n        a += b / 2;\n    return a - b;\n}\n", "cpp").sure);
+            Recall(QString()).forget(twice.path() + "/lib");
         }
 
         Recall::Answer found = r.where(blocks, "cpp");
@@ -4308,16 +4526,31 @@ static void test_recall()
         ed->setTextCursor(c);
         QTest::qWait(700);
         CHECK_EQ(c.block().text().mid(10, 6), QString("settle"));
-        CHECK_EQ(seen->text(), QString::fromUtf8("Seen before: _end_kick in game.gd, line 11   \xC2\xB7   settle: on 1 line of 1 file"));
+        auto *named = w.findChild<QLabel *>("named");
+        CHECK(named != nullptr);
+        CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
+        CHECK_EQ(named->text(), QString("settle: on 1 line of 1 file"));
+        CHECK(seen->cursor().shape() == Qt::PointingHandCursor);        // a click opens the file there
+        CHECK(seen->toolTip().contains("Click to open it."));
         c.setPosition(ed->document()->findBlockByNumber(1).position() + 8);
         ed->setTextCursor(c);
         QTest::qWait(700);
-        CHECK(seen->text().endsWith("_end_kick: game.gd, line 11, on 1 line of 1 file"));
-        CHECK(seen->toolTip().contains("function _end_kick"));
+        CHECK_EQ(named->text(), QString("_end_kick: game.gd, line 11, on 1 line of 1 file"));
+        CHECK(named->toolTip().contains("function _end_kick"));
+        CHECK(named->cursor().shape() == Qt::PointingHandCursor);
         c.setPosition(ed->document()->findBlockByNumber(1).position() + 1);
         ed->setTextCursor(c);
         QTest::qWait(700);
-        CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));     // on `func`: a word of the language
+        CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
+        CHECK_EQ(named->text(), QString());                             // on `func`: a word of the language
+        {
+            MainWindow file;                                            // the file itself, at a line of it
+            file.open(dir.path() + "/skate/game.gd");
+            file.goToLine(11);
+            CHECK_EQ(file.findChild<Editor *>()->textCursor().block().text(), QString("func _end_kick(board):"));
+            file.goToLine(9);
+            CHECK(file.findChild<Editor *>()->textCursor().block().text().contains("return turn"));
+        }
         c.movePosition(QTextCursor::Start);
         ed->setTextCursor(c);
         QTest::qWait(700);
@@ -4533,6 +4766,257 @@ static void test_recall()
         tryRecall(tryThese.split(':', Qt::SkipEmptyParts));
 }
 
+
+// A claude cell: what it says is put to Claude Code, which answers under it.
+// (Claude Code here is a script that says what the real one was heard to say.)
+static void test_claude()
+{
+#ifndef Q_OS_WIN
+    QTemporaryDir tmp;
+    const QString dir = tmp.path();
+    auto put = [&](const QString &name, const QByteArray &text, bool program = false) {
+        QFile f(dir + "/" + name);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(text);
+        f.close();
+        if (program)
+            f.setPermissions(f.permissions() | QFile::ExeOwner);
+    };
+    auto slurp = [&](const QString &name) {
+        QFile f(dir + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    };
+    const QByteArray here = dir.toUtf8();
+    put("said.jsonl",
+        "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"" + here + "\",\"session_id\":\"9a0a967f-2a53\",\"permissionMode\":\"default\"}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{}}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"" + here + "/note.txt\"}}]},\"parent_tool_use_id\":null,\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{},\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"t1\",\"type\":\"tool_result\",\"content\":\"1\\talpha bravo charlie\"}]},\"parent_tool_use_id\":null,\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t9\",\"name\":\"Grep\",\"input\":{\"pattern\":\"a helper's\"}}]},\"parent_tool_use_id\":\"t7\",\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"The second\"}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\" word is bravo.\"}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"The second word is bravo.\"}]},\"parent_tool_use_id\":null,\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"The second word is bravo.\",\"session_id\":\"9a0a967f-2a53\",\"permission_denials\":[]}\n");
+    put("refused.jsonl",
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"I may not change it.\"}},\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"I may not change it.\",\"session_id\":\"9a0a967f-2a53\","
+        "\"permission_denials\":[{\"tool_name\":\"Edit\",\"tool_use_id\":\"t2\",\"tool_input\":{\"file_path\":\"" + here + "/note.txt\"}}]}\n");
+    // what it was started with and asked are kept, to be looked at; SAY names what it says
+    put("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + here + "/args.txt\"\nprintf '%s' \"$PATH\" > \"" + here + "/path.txt\"\ncat > \"" + here + "/asked.txt\"\n"
+                  "[ \"$SAY\" = fail ] && { echo 'Not logged in' >&2; exit 1; }\n[ \"$SAY\" = slow ] && sleep 30\ncat \"" + here + "/${SAY:-said}.jsonl\"\n", true);
+    // JOTTER_CLAUDE_LIVE=<home>: the real one, once, as whoever that home belongs to has it set up.
+    if (qEnvironmentVariableIsSet("JOTTER_CLAUDE_LIVE")) {
+        qputenv("HOME", qgetenv("JOTTER_CLAUDE_LIVE"));
+        std::printf("  Claude Code: %s\n", qPrintable(claudeProgram()));
+        Kernel k;
+        bool done = false;
+        k.run("claude model=\"haiku\" doc=\"" + dir + "/notes.md\"", "Read note.txt in this folder. Reply with its second word and nothing else.", dir, dir,
+              [&](const QVector<Kernel::Item> &items, bool ok) {
+                  for (const Kernel::Item &item : items)
+                      std::printf("  [%d] %s\n", int(item.type), qPrintable(item.text));
+                  std::printf("  ok: %d, conversation: %s\n", ok, qPrintable(k.claudeSession()));
+                  done = true;
+              });
+        put("note.txt", "alpha bravo charlie\n");
+        QElapsedTimer t;
+        t.start();
+        while (!done && t.elapsed() < 120000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return;
+    }
+    qputenv("JOTTER_CLAUDE", (dir + "/nowhere").toUtf8());
+    CHECK(!Kernel::canRun("claude"));                   // no Claude Code on this machine
+    qputenv("JOTTER_CLAUDE", (dir + "/claude").toUtf8());
+    CHECK(Kernel::canRun("claude"));
+
+    {
+        Kernel k;
+        struct Result { QVector<Kernel::Item> items; bool ok; };
+        QVector<Result> results;
+        auto run = [&](const QString &info, const QString &code) {
+            k.run(info, code, dir, dir, [&](const QVector<Kernel::Item> &items, bool ok) { results.append({items, ok}); });
+            QElapsedTimer t;
+            t.start();
+            const int n = results.size() + 1;
+            while (results.size() < n && t.elapsed() < 20000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return results.size() >= n;
+        };
+        CHECK(run("claude", "What is the second word of note.txt?"));
+        CHECK(results.last().ok);
+        CHECK_EQ(results.last().items.size(), 1);
+        // what it did, in a line (the file as the folder has it; a helper's doings are its own), then what it said
+        CHECK_EQ(results.last().items.value(0).text, QString::fromUtf8("\xE2\x80\xBA Read note.txt\n\nThe second word is bravo.\n"));
+        CHECK_EQ(k.claudeSession(), QString("9a0a967f-2a53"));
+        CHECK_EQ(slurp("asked.txt"), QString("What is the second word of note.txt?\n"));
+        QStringList args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK(args.contains("-p") && args.contains("stream-json") && args.contains("--include-partial-messages"));
+        CHECK_EQ(args.value(args.indexOf("--permission-prompts") + 1), QString("none"));    // nobody is there to be asked
+        CHECK(!args.contains("--permission-mode") && !args.contains("--resume") && !args.contains("--model"));
+        CHECK(!args.contains("--dangerously-skip-permissions"));
+        CHECK(!args.contains("--allowedTools"));        // (not started as Jotter: there is no `jotter` to ask)
+
+        // started as Jotter: asking what it has seen before is told of, allowed, and on the PATH; nothing else is
+        Kernel::askpassProgram = dir + "/jotter";
+        CHECK(run("claude doc=\"/home/me/notes.md\"", "Was this written before?"));
+        args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 1), QString("Bash(jotter --seen)"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 2), QString("Bash(jotter --seen *)"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 3), QString("--append-system-prompt"));
+        CHECK(slurp("args.txt").contains("`jotter --seen FILE`"));
+        CHECK(slurp("args.txt").contains("Do not change that document's own file"));
+        CHECK(slurp("path.txt").startsWith(dir + ":"));
+        CHECK(!args.contains("--permission-mode"));
+        Kernel::askpassProgram.clear();
+
+        // the conversation it goes on with, the document, a model; and what the user lets it do
+        k.claudeMode = "acceptEdits";
+        CHECK(run("claude resume=\"9a0a967f-2a53\" doc=\"/home/me/notes.md\" model=\"opus\"", "And the third?"));
+        args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK_EQ(args.value(args.indexOf("--resume") + 1), QString("9a0a967f-2a53"));
+        CHECK_EQ(args.value(args.indexOf("--model") + 1), QString("opus"));
+        CHECK_EQ(args.value(args.indexOf("--permission-mode") + 1), QString("acceptEdits"));
+        CHECK(args.value(args.indexOf("--append-system-prompt") + 1).contains("in the document /home/me/notes.md"));
+        k.claudeMode = "bypassPermissions";             // not one a cell may have
+        CHECK(run("claude resume=\"x; rm -rf\"", "..."));
+        args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK(!args.contains("--permission-mode") && !args.contains("--resume"));
+        k.claudeMode.clear();
+
+        // what it was not let do is said, with where that is decided
+        qputenv("SAY", "refused");
+        CHECK(run("claude", "Make it four words."));
+        CHECK(results.last().ok);
+        CHECK_EQ(results.last().items.size(), 2);
+        CHECK_EQ(results.last().items.value(0).text, QString("I may not change it.\n"));
+        CHECK(results.last().items.value(1).type == Kernel::Item::Error);
+        CHECK(results.last().items.value(1).text.contains("Not allowed: Edit note.txt."));
+        CHECK(results.last().items.value(1).text.contains("Cell > Claude Cells"));
+
+        // it could not: what it complained of
+        qputenv("SAY", "fail");
+        CHECK(run("claude", "Hello?"));
+        CHECK(!results.last().ok);
+        CHECK(results.last().items.value(0).type == Kernel::Item::Error);
+        CHECK_EQ(results.last().items.value(0).text, QString("Not logged in"));
+
+        // Stop
+        qputenv("SAY", "slow");
+        k.run("claude", "Take your time.", dir, dir, [&](const QVector<Kernel::Item> &items, bool ok) { results.append({items, ok}); });
+        QTest::qWait(300);
+        CHECK(k.busy());
+        k.interrupt();
+        QElapsedTimer t;
+        t.start();
+        while (k.busy() && t.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(!k.busy());
+        CHECK(!results.last().ok);
+        CHECK_EQ(results.last().items.value(0).text, QString("Stopped."));
+        qunsetenv("SAY");
+    }
+
+    // in a document, a claude cell is where Claude is spoken to: what was typed goes from it when it is sent,
+    // and is under it with the answer; what is asked there next goes on with the conversation, on top
+    {
+        Typist t;
+        auto until = [&](const std::function<bool()> &done) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!done() && timer.elapsed() < 20000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return done();
+        };
+        const QString rule(24, QChar(0x2500));
+        // (the document has no folder of its own, so the file is named from the user's)
+        const QString answer = QString::fromUtf8("\xE2\x80\xBA Read ") + QDir(QDir::homePath()).relativeFilePath(dir + "/note.txt") + "\n\nThe second word is bravo.\n";
+        const QString first = "> What is the second word of note.txt?\n\n" + answer;
+        t.ed.loadMarkdown("Notes.\n\n```claude\nWhat is the second word of note.txt?\n```\n\nMore.\n\n```claude\nHello\nthere?\n```\n");
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
+        QTextCursor c(cellHeads(t.ed.document()).value(0));
+        t.ed.setTextCursor(c);
+        t.ed.runCell(false);
+        CHECK(t.ed.cellBusy());
+        CHECK(t.md().contains("```claude\n\n```\n\n```output\n> What is the second word of note.txt?\n```\n"));  // at once
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        CHECK(!slurp("args.txt").contains("--resume"));
+        CHECK_EQ(slurp("asked.txt"), QString("What is the second word of note.txt?\n"));
+        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n" + first + "```\n\nMore.\n"));
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
+        CHECK(cellHead(t.ed.textCursor().block()) == cellHeads(t.ed.document()).value(0));      // still in it, to go on
+        CHECK_EQ(t.ed.textCursor().block().text(), QString());
+        t.ed.runCell(false);                            // (nothing typed: nothing asked)
+        CHECK(!t.ed.cellBusy());
+
+        t.type("And the third?");
+        t.key(Qt::Key_Return, Qt::ControlModifier);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        QStringList args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK_EQ(args.value(args.indexOf("--resume") + 1), QString("9a0a967f-2a53"));
+        CHECK_EQ(slurp("asked.txt"), QString("And the third?\n"));
+        const QString second = "> And the third?\n\n" + answer;
+        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n" + second + "\n" + rule + "\n\n" + first + "```\n\nMore.\n"));
+        CHECK(!t.md().contains("resume=") && !t.md().contains("doc="));        // only what is to be kept is kept
+        CHECK_EQ(cellLabel("claude session=\"9a0a967f-2a53\""), QString("claude"));
+        // saved and opened again it is as it was, and goes on
+        const QString kept = t.md();
+        t.ed.loadMarkdown(kept);
+        CHECK_EQ(t.md(), kept);
+        // Undo: the answer goes, and what was asked is back to be put another way
+        t.ed.loadMarkdown("```claude\nAnd the third?\n```\n");
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        t.ed.runCell(false);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        CHECK(t.md().contains("```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n> And the third?\n"));
+        t.ed.undoStep();
+        CHECK_EQ(t.md(), QString("```claude\nAnd the third?\n```\n"));
+
+        // another claude cell is another conversation; more than a line is said back as it was typed
+        t.ed.loadMarkdown(kept);
+        c = QTextCursor(cellHeads(t.ed.document()).value(1));
+        t.ed.setTextCursor(c);
+        qputenv("SAY", "refused");
+        t.ed.runCell(false);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK(!args.contains("--resume"));
+        CHECK_EQ(slurp("asked.txt"), QString("Hello\nthere?\n"));
+        CHECK(t.md().contains("```output\n> Hello\n  there?\n\nI may not change it.\n```\n\n```error\n\nNot allowed: Edit "));
+        // what it was refused stays marked as that under what is said next
+        t.type("Again");
+        t.key(Qt::Key_Return, Qt::ControlModifier);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        int refusals = 0;
+        for (QTextBlock b = t.ed.document()->firstBlock(); b.isValid(); b = b.next())
+            refusals += kindOf(b) == Output && b.blockFormat().boolProperty(PErr) && b.text().startsWith("Not allowed");
+        CHECK_EQ(refusals, 2);
+        CHECK_EQ(t.md().count("> Hello\n  there?\n"), 1);
+        CHECK_EQ(t.md().count(rule), 2);
+
+        // Clear Output: the conversation is over, and the next thing asked begins another
+        t.ed.clearOutputs(false);
+        CHECK_EQ(t.md().count("session=\"9a0a967f-2a53\""), 1);
+        CHECK_EQ(t.md().count(rule), 1);
+        t.type("Afresh");
+        t.key(Qt::Key_Return, Qt::ControlModifier);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        CHECK(!slurp("args.txt").contains("--resume"));
+        CHECK_EQ(t.md().count("session=\"9a0a967f-2a53\""), 2);
+
+        // Run All does not ask anything
+        t.type("Not this");
+        qunsetenv("SAY");
+        t.ed.runAll();
+        CHECK(!t.ed.cellBusy());
+        CHECK(t.md().contains("Not this"));
+    }
+    qunsetenv("JOTTER_CLAUDE");
+#endif
+}
 
 // `pip install` in a cell: into Jotter's own folder, and importable at once.
 static void test_pip()
@@ -4803,6 +5287,7 @@ static void test_r()
 int main(int argc, char **argv)
 {
     QTemporaryDir home;         // tests never touch the real settings, caches or recovery files
+    jot::MainWindow::keepsFresh = false;    // ...nor read learned folders again whenever a window comes forward (see test_recall)
 #ifdef Q_OS_WIN
     // Windows has no variables to point those elsewhere: Qt's test mode gives
     // them folders of their own, which start out empty here. (And real windows:
@@ -4857,6 +5342,7 @@ int main(int argc, char **argv)
         {"history", test_history},
         {"file_cells", test_file_cells},
         {"recall", test_recall},
+        {"claude", test_claude},
         {"pip", test_pip},
         {"r", test_r},
     };

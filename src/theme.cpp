@@ -83,6 +83,7 @@ QStatusBar { background: #16213e; color: #C0C0C0; border-top: 3px solid #00FFFF;
 QStatusBar::item { border: none; }
 QStatusBar QLabel { background: transparent; color: #C0C0C0; font-family: "%1"; padding: 0 6px; }
 QStatusBar QLabel#seen { color: #FFFF00; }
+QStatusBar QLabel#named { color: #00FFFF; }
 QDockWidget { color: #FFFF00; font-family: "%1"; font-weight: bold; }
 QDockWidget::title { background: #008080; padding: 6px 8px; border-bottom: 2px solid #00FFFF; }
 QDockWidget > QWidget { background: #1a1a2e; color: #00FFFF; font-family: "%1"; }

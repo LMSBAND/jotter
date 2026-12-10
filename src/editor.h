@@ -68,7 +68,10 @@ public:
     int currentAlignment() const;                               // the cursor's cell, again, just below it
     void moveCell(int direction);                       // the cursor's cell, past what is above (-1) or below (1)
     QStringList completions();                          // what a code cell offers to finish, where the cursor is
-    QString fileAt(const QTextCursor &at) const;        // the file or folder that a cell (or what it printed) names there: its path, or ""
+    // The file or folder that a cell (or what it printed) names there: its path, or "".
+    // line: the line of it that is named with it (plot.py:12:), or 0.
+    QString fileAt(const QTextCursor &at, int *line = nullptr) const;
+    void followLink(const QString &href);
     static bool isTextFile(const QString &path);        // a file, of text, not too long to be a cell
     static QString fileLanguage(const QString &path);   // the language a cell holding that file's text is in, going by its name
     void loadFileCell(const QString &path);             // a file's text as a new cell, below the one the cursor is in
@@ -139,7 +142,7 @@ signals:
     void faceChanged();                     // the document's text face is another one now, or it became a script (or no longer is)
     void zoomRequested(int steps);          // Ctrl+wheel
     void filesDropped(const QStringList &paths);    // Markdown/text files dropped or pasted onto the page
-    void editRequested(const QString &path);        // a file a cell names is to be opened, in a window of its own
+    void editRequested(const QString &path, int line = 0);      // a file a cell names is to be opened, in a window of its own (at that line of it)
     void originalRequested(const QString &info);    // ...or the file a linked cell is from (its fence line)
     void pastEdits(bool undo);              // Undo (or Redo) was asked for and there is nothing typed left to undo (redo)
     void themeChanged();                    // colours, fonts or zoom
@@ -266,6 +269,11 @@ private:
     bool m_isRunning = false;
     bool m_stopped = false;                         // Stop was pressed: the cell that ends now does not empty the queue
     QString m_typed;                                // typed into the running cell, not yet sent (Enter sends it)
+    bool m_asking = false;                          // the running cell is a claude cell...
+    QString m_asked;                                // ...this was asked in it...
+    QVector<Kernel::Item> m_saidBefore;             // ...and this was under it already
+    QVector<Kernel::Item> said(const QTextBlock &head) const;
+    QVector<Kernel::Item> conversation(const QVector<Kernel::Item> &items) const;
     QTimer *m_live = nullptr;                       // output arriving is shown at most this often
     int m_liveSteps = -1;                           // the undo depth after the running cell's last output: the next joins it
     bool m_touched = false;                         // keys pressed elsewhere since the cell started: the cursor is left where it is

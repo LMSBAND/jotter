@@ -3,8 +3,11 @@
 #include "askpass.h"
 #include "kernel.h"
 #include "mainwindow.h"
+#include "recall.h"
 
 #include <QApplication>
+#include <QFile>
+#include <QSettings>
 #include <QIcon>
 #include <cstdio>
 #include <cstring>
@@ -46,7 +49,36 @@ int main(int argc, char **argv)
             return 0;
         }
         if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
-            std::printf("usage: jotter [file.md]\n");
+            std::printf("usage: jotter [file.md]\n"
+                        "       jotter --seen [file | file:from-to | name | -] [--lang py]\n"
+                        "           where code was seen before in the folders Jotter has learned:\n"
+                        "           the functions of a file, some lines of it, text on standard input;\n"
+                        "           or where a name is a function's or a class's and how much it is used.\n"
+                        "           Alone: the folders.\n");
+            return 0;
+        }
+        if (!std::strcmp(argv[i], "--seen")) {
+            QCoreApplication app(argc, argv);
+            QCoreApplication::setOrganizationName("jotter");
+            QCoreApplication::setApplicationName("jotter");
+            QString what, lang, text;
+            for (int j = i + 1; j < argc; ++j) {
+                if (!std::strcmp(argv[j], "--lang") && j + 1 < argc)
+                    lang = QString::fromLocal8Bit(argv[++j]);
+                else if (what.isEmpty())
+                    what = QString::fromLocal8Bit(argv[j]);
+            }
+            if (what == "-") {
+                QFile in;
+                if (in.open(stdin, QIODevice::ReadOnly))
+                    text = QString::fromUtf8(in.readAll());
+            }
+            jot::Recall recall;
+            if (QSettings().value("seenFresh", true).toBool())
+                recall.refresh();       // as the window keeps them: what has changed in the folders since is read first
+            else
+                recall.load();
+            std::fputs(jot::seenSaid(recall, what, text, lang).toUtf8().constData(), stdout);
             return 0;
         }
     }
@@ -74,9 +106,12 @@ int main(int argc, char **argv)
 
     const QStringList args = app.arguments();
     QString file, leftover;
+    int line = 0;
     for (int i = 1; i < args.size(); ++i) {
         if (args[i] == "--restore" && i + 1 < args.size())
             leftover = args[++i];       // (from offerRecovery: an unsaved document of a window that went down)
+        else if (args[i] == "--line" && i + 1 < args.size())
+            line = args[++i].toInt();   // (from a click on where code was seen before: the file, at that line)
         else if (!args[i].startsWith('-'))
             file = args[i];
     }
@@ -90,6 +125,8 @@ int main(int argc, char **argv)
     window.show();
     if (!file.isEmpty()) {
         window.open(file);
+        if (line > 0)
+            window.goToLine(line);
         if (window.windowFilePath().isEmpty() && jot::MainWindow::elsewhere(file, false))
             return 0;   // another window, started in the same moment, took it and has come forward
     } else if (!leftover.isEmpty()) {

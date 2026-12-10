@@ -8,6 +8,11 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 
 ## What is new
 
+- [ ] **Ask Claude in a cell**: Insert > Claude Cell (Ctrl+Alt+A). Type, Ctrl+Enter: what you typed goes to Claude Code and the conversation builds up under the cell, in this document's folder
+- [ ] **Seen Before knows lines**: a piece of a function, or what stands between functions, is found in a learned folder as readily as a whole function
+- [ ] **Names**: with the cursor on a name in a cell, the foot of the window says whose it is and how much it is used; a click opens the file there
+- [ ] **What Is There Twice**: Cell > Seen Before lists the code a learned folder has more than once
+- [ ] **A file an error names** (`plot.py:12:`) opens at that line: Ctrl+click it
 - [ ] **Memes**: Insert > Meme (Ctrl+Alt+M). Popular templates or your own picture, text boxes you drag about, a size for each, cropping
 - [ ] **Pictures**: right-click one for Picture Size, Copy Picture and Save Picture As (JPG or PNG)
 - [ ] **Output stays put**: Backspace stops at a cell's output instead of eating it
@@ -186,6 +191,21 @@ python -c "import sys; print('Python', sys.version.split()[0])"
 ```
 
 - [ ] It printed a Python version, not an offer from the Microsoft Store
+
+## Asking Claude
+
+A cell whose language is `claude` is not code: it is something asked of [Claude Code](https://claude.com/claude-code), which has to be installed and signed in on this computer. It works in the folder this document is in. The cell is where you type, as at a terminal: what you typed leaves it when it is sent, and is shown under the cell with what Claude says and does as it comes, on top of what was said before.
+
+```claude
+What is in this folder? Two sentences.
+```
+
+- [ ] Run it (Ctrl+Enter)
+- [ ] Type "And the biggest file?" in the same cell and run it again: it goes on with the same conversation
+- [ ] Clear Output (right-click the cell) ends the conversation; another claude cell is another one
+- [ ] Ask "Was anything in plot.py written before?": Claude can ask Seen Before (below), with `jotter --seen`, which works in a terminal too
+
+Nobody is there to be asked for permission while a cell runs, so what Claude would have to ask about is refused, and said. **Cell > Claude Cells** is where you say what it may do without asking: look only, change files, or decide for itself what is safe. That is your choice on this computer; a document cannot make it for you. Claude is told to leave this document's own file alone, since Jotter would write over what it changed there: it says what it would change instead. Run All leaves claude cells alone: each is asked when you run it.
 
 ## Typing into a running cell
 

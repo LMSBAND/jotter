@@ -73,6 +73,11 @@ public:
         qint32 file = 0;
         quint32 lines = 0;
     };
+    // A file as it was when it was read: one that has changed since is read again.
+    struct Read {
+        QString file;                   // relative to the folder
+        qint64 changed = 0, size = 0;   // when it was last written (ms), and how long it was
+    };
     struct Folder {
         QString path;
         QDateTime when;                 // when it was last learned
@@ -82,6 +87,7 @@ public:
         QVector<Line> lines;            // every line of code, likewise
         QVector<int> starts;            // where each file's lines begin among them, and at the end how many there are
         QVector<Use> uses;              // by name, then file
+        QVector<Read> read;             // every file that was read, by name: those with nothing in them too
     };
 
     // The functions in a piece of code, in the order they come. lang: as a cell
@@ -99,6 +105,11 @@ public:
     explicit Recall(const QString &file = QString());   // where what was learned is kept (none given: Jotter's own data folder)
     bool load();                        // what the file holds now, if it changed since it was last read
     bool learn(const QString &folder, QString *said = nullptr);     // read it (again); false: nothing in it to learn
+    // The folders that were learned, as they are now: only the files that
+    // have changed since (or are new, or gone) are read again. How many those
+    // were; nothing is written if there were none. A folder that is not there
+    // any more stays as it was learned.
+    int refresh();
     void forget(const QString &folder);
     const QVector<Folder> &folders() const { return m_folders; }
     int places() const;
@@ -135,6 +146,21 @@ public:
     };
     Known known(const QString &name) const;
 
+    // ---- the same thing twice --------------------------------------------------------
+    // Lines of code that are in a learned folder more than once, the same
+    // line for line: `fewest` of them running or more.
+    struct Copies {
+        struct At {
+            QString file, name;         // the file, and the function (scope: class) the lines are in ("": neither)
+            int from = 0, to = 0;       // its lines there
+            bool scope = false;
+        };
+        int lines = 0;                  // how many lines of code each is
+        QVector<At> places;             // two or more
+    };
+    // Those where the most would be saved by having them once, first.
+    QVector<Copies> copies(const QString &folder, int fewest = 6) const;
+
     // ---- cells that are a function from a learned folder ------------------------
     // Such a cell's fence line says where its text is from:
     //     ```python from="bloodsuckers/skate/game.gd#_end_kick" repo="https://github.com/..." at="1c9f02ab"
@@ -165,11 +191,21 @@ public:
 
 private:
     bool save() const;
+    bool build(const QString &path, const Folder *was, Folder *now, int *anew) const;
     Answer asWhole(const QString &code, const QString &lang, const QString &notFile) const;
     Answer asLines(const QString &code, const QString &lang, const QString &notFile) const;
     QString m_file;
     QDateTime m_read;                   // the file's time when it was last read or written
     QVector<Folder> m_folders;
 };
+
+// What `jotter --seen` says, to a program that asks rather than a person who
+// looks (Claude, from a claude cell). what:
+//     ""              the folders that were learned
+//     a file          which of its functions (a document's cells) are somewhere else too
+//     file:from-to    whether those lines of it are
+//     "-"             whether `text` is, read as `lang`
+//     a name          where the functions and classes of that name are, and how much it is used
+QString seenSaid(const Recall &recall, const QString &what, const QString &text = QString(), const QString &lang = QString());
 
 }  // namespace jot

@@ -13,6 +13,7 @@
 #include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextCodec>
@@ -666,6 +667,8 @@ bool Kernel::canRun(const QString &info)
         return true;
     if (name == "bash")
         return !bashProgram().isEmpty();
+    if (name == "claude")
+        return !claudeProgram().isEmpty();
     if (name == "r")
         return !rProgram().isEmpty();
     const auto it = runners().constFind(name);
@@ -896,6 +899,8 @@ void Kernel::pump()
         runSession(m_job, &m_python);
     else if (name == "r" && !rProgram().isEmpty())
         runSession(m_job, &m_r);
+    else if (name == "claude")
+        runClaude(m_job);
     else
         runOnce(m_job);
 }
@@ -1262,6 +1267,252 @@ void Kernel::runOnce(Job *job)
         m_watch.start();
     if (!m_inputOpen)
         p->closeWriteChannel();     // (what reads its input finds it empty, rather than waiting for nobody)
+}
+
+// ---- Claude ---------------------------------------------------------------------
+// A claude cell is what it says, put to Claude Code (`claude -p`), which sends
+// back a line of JSON for everything that happens: each piece of what it says
+// as it comes, each tool it uses, and at the end how it went.
+
+QString claudeProgram()
+{
+    const QString named = qEnvironmentVariable("JOTTER_CLAUDE");       // (the tests have one of their own)
+    if (!named.isEmpty())
+        return QFileInfo(named).isExecutable() ? named : QString();
+    const QString found = QStandardPaths::findExecutable("claude");
+    if (!found.isEmpty())
+        return found;
+    // (a program started from the desktop's menu is not told all that a terminal is)
+    const QString home = QDir::homePath();
+    return QStandardPaths::findExecutable("claude", {home + "/.npm-global/bin", home + "/.local/bin", home + "/.claude/local",
+                                                     "/usr/local/bin", "/opt/homebrew/bin"});
+}
+
+// Where `jotter` is this program, to be put on Claude's PATH: `jotter --seen`
+// is how it asks what Jotter has seen before. The program's own folder, or
+// where it goes by another name (an AppImage, a Mac bundle) one with a link
+// to it. "": there is none (it was not started as Jotter).
+static QString jotterDir()
+{
+    if (Kernel::askpassProgram.isEmpty())
+        return QString();
+    const QFileInfo program(Kernel::askpassProgram);
+#ifdef Q_OS_WIN
+    return program.completeBaseName().toLower() == "jotter" ? program.absolutePath() : QString();
+#else
+    if (program.fileName() == "jotter")
+        return program.absolutePath();
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/bin";
+    const QString link = dir + "/jotter";
+    if (QFileInfo(link).symLinkTarget() != program.absoluteFilePath()) {
+        QDir().mkpath(dir);
+        QFile::remove(link);
+        QFile::link(program.absoluteFilePath(), link);
+    }
+    return QFileInfo(link).symLinkTarget() == program.absoluteFilePath() ? dir : QString();
+#endif
+}
+
+void Kernel::runClaude(Job *job)
+{
+    const QString program = claudeProgram();
+    QStringList args = {"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompts", "none"};
+    static const QSet<QString> modes = {"acceptEdits", "auto"};
+    if (modes.contains(claudeMode))
+        args << "--permission-mode" << claudeMode;
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9._:\\[\\]-]+$"));
+    const QString resume = infoValue(job->info, "resume"), model = infoValue(job->info, "model"), doc = infoValue(job->info, "doc");
+    if (plain.match(resume).hasMatch())
+        args << "--resume" << resume;
+    if (plain.match(model).hasMatch())
+        args << "--model" << model;
+    // Asking what Jotter has seen before changes nothing, so it needs no permission (what else it may do: claudeMode).
+    const QString jotter = jotterDir();
+    if (!jotter.isEmpty())
+        args << "--allowedTools" << "Bash(jotter --seen)" << "Bash(jotter --seen *)";
+    args << "--append-system-prompt"
+         << QStringLiteral("You are being run from a code cell in Jotter, a word processor with runnable code cells%1. "
+                           "What the cell says is what you are asked; your working folder is the document's. "
+                           "Your reply is shown under the cell as plain text, so write it plain: short paragraphs and "
+                           "simple lists, no Markdown headings or tables. Name a place in a file as path:line.%2%3")
+                .arg(doc.isEmpty() ? QString() : QStringLiteral(", in the document ") + doc,
+                     doc.isEmpty() ? QString()
+                                   : QStringLiteral(" Do not change that document's own file: it is open in Jotter, which does not "
+                                                    "see changes made to it from outside and would write over them. Say what you "
+                                                    "would change in it instead."),
+                     jotter.isEmpty() ? QString()
+                                      : QStringLiteral(" Jotter remembers the code of folders its user had it learn, and recognises "
+                                                       "code it has seen there even with every name changed. Ask it with the "
+                                                       "command `jotter --seen`: `jotter --seen FILE` says which functions of a "
+                                                       "file are somewhere else in those folders too, `jotter --seen FILE:FROM-TO` "
+                                                       "the same of those lines, `jotter --seen NAME` where a function or class of "
+                                                       "that name is and how much the name is used, and `jotter --seen` alone "
+                                                       "which folders it has learned. Use it when asked whether code was seen or "
+                                                       "written before, is a copy, or where something is."));
+
+    m_onceOut.clear();
+    m_claudeBuf.clear();
+    m_claudeSession.clear();
+    m_claudeLast = 0;
+    m_claudeFailed = false;
+    m_tty = -1;
+    m_inputOpen = false;
+    m_stopping = false;
+    m_asking = false;
+    auto *p = new GroupProcess(this);
+    m_once = p;
+    p->setWorkingDirectory(job->cwd);
+    QProcessEnvironment env = cellEnvironment(QProcessEnvironment::systemEnvironment());
+#ifndef Q_OS_WIN
+    {
+        // Claude Code is a program for node, which has to be found too.
+        const QString home = QDir::homePath();
+        QStringList path = env.value("PATH").split(':', Qt::SkipEmptyParts);
+        for (const QString &dir : {QFileInfo(program).absolutePath(), home + "/.npm-global/bin", home + "/.local/bin",
+                                   QStringLiteral("/usr/local/bin"), QStringLiteral("/opt/homebrew/bin")}) {
+            if (!path.contains(dir))
+                path.append(dir);
+        }
+        env.insert("PATH", path.join(':'));
+    }
+#endif
+    if (!jotter.isEmpty())
+        env.insert("PATH", jotter + QDir::listSeparator() + env.value("PATH"));     // first: this Jotter, not another that is about
+    p->setProcessEnvironment(env);
+    connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
+        if (p != m_once)
+            return;
+        m_claudeBuf += p->readAllStandardOutput();
+        int end;
+        while (m_job && (end = m_claudeBuf.indexOf('\n')) >= 0) {
+            const QByteArray line = m_claudeBuf.left(end);
+            m_claudeBuf.remove(0, end + 1);
+            claudeSaid(line);
+        }
+        emit printed();
+    });
+    connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, p](int exit, QProcess::ExitStatus status) {
+        if (p != m_once)
+            return;
+        m_once = nullptr;
+        p->deleteLater();
+        Job *job = m_job;
+        if (!job)
+            return;
+        m_claudeBuf += p->readAllStandardOutput();
+        for (const QByteArray &line : m_claudeBuf.split('\n'))
+            claudeSaid(line);
+        m_claudeBuf.clear();
+        const bool ok = status == QProcess::NormalExit && exit == 0 && !m_stopping && !m_claudeFailed;
+        const QString complaint = decodeOutput(p->readAllStandardError()).trimmed();
+        auto say = [job](const QString &what) {
+            const bool fresh = job->items.isEmpty() || job->items.last().text.endsWith('\n');
+            job->add((fresh ? QString() : QStringLiteral("\n")) + what, Item::Error);
+        };
+        if (!ok && !complaint.isEmpty() && !m_stopping)
+            say(complaint);
+        if (m_stopping)
+            say("Stopped.");
+        else if (!ok && job->items.isEmpty())
+            say(status != QProcess::NormalExit ? QString("Stopped.") : QString("Claude Code ended with exit code %1.").arg(exit));
+        m_stopping = false;
+        finish(ok);
+    });
+    connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError err) {
+        if (p != m_once || err != QProcess::FailedToStart)
+            return;
+        m_once = nullptr;
+        p->deleteLater();
+        if (m_job) {
+            m_job->add("Could not start Claude Code.", Item::Error);
+            finish(false);
+        }
+    });
+    p->start(program, args);
+    p->adopt();
+    p->write(job->code.toUtf8() + "\n");
+    p->closeWriteChannel();
+}
+
+// One line of what Claude Code sends.
+void Kernel::claudeSaid(const QByteArray &line)
+{
+    Job *job = m_job;
+    if (!job || line.trimmed().isEmpty())
+        return;
+    QJsonParseError err;
+    const QJsonObject o = QJsonDocument::fromJson(line, &err).object();
+    if (err.error != QJsonParseError::NoError || o.isEmpty()) {
+        job->add(decodeOutput(line) + "\n");        // not what was expected: shown as it is
+        m_claudeLast = 1;
+        return;
+    }
+    const QString session = o.value("session_id").toString();
+    if (!session.isEmpty())
+        m_claudeSession = session;
+    if (!o.value("parent_tool_use_id").isNull() && !o.value("parent_tool_use_id").isUndefined())
+        return;         // what a helper it started is doing: its own affair
+    const QString type = o.value("type").toString();
+    auto ended = [job] { return job->items.isEmpty() || job->items.last().text.endsWith('\n'); };
+    if (type == "stream_event") {
+        const QJsonObject event = o.value("event").toObject(), delta = event.value("delta").toObject();
+        // (what it says after doing something, or after saying something else, starts a paragraph of its own)
+        if (event.value("type").toString() == "content_block_start" && event.value("content_block").toObject().value("type").toString() == "text"
+            && m_claudeLast == 1 && !ended())
+            job->add("\n\n");
+        const QString text = delta.value("type").toString() == "text_delta" ? delta.value("text").toString() : QString();
+        if (text.isEmpty())
+            return;
+        job->add((m_claudeLast == 2 ? QStringLiteral("\n") : QString()) + text);
+        m_claudeLast = 1;
+    }
+    else if (type == "assistant") {
+        for (const QJsonValue &v : o.value("message").toObject().value("content").toArray()) {
+            const QJsonObject block = v.toObject();
+            if (block.value("type").toString() != "tool_use")
+                continue;
+            // What it does, in a line: the tool, and what it is used on.
+            const QJsonObject input = block.value("input").toObject();
+            QString on;
+            for (const char *key : {"file_path", "path", "notebook_path", "command", "pattern", "url", "query", "description", "skill"}) {
+                on = input.value(QLatin1String(key)).toString();
+                if (!on.isEmpty())
+                    break;
+            }
+            if (on.startsWith(job->cwd + "/"))
+                on = on.mid(job->cwd.size() + 1);
+            on = on.section('\n', 0, 0);
+            if (on.size() > 110)
+                on = on.left(107) + "...";
+            job->add((ended() ? QString() : QStringLiteral("\n")) + (m_claudeLast == 1 ? QStringLiteral("\n") : QString())
+                     + QString::fromUtf8("\xE2\x80\xBA ") + block.value("name").toString() + (on.isEmpty() ? QString() : " " + on) + "\n");
+            m_claudeLast = 2;
+        }
+    }
+    else if (type == "result") {
+        if (m_claudeLast == 1 && !ended())
+            job->add("\n");
+        if (o.value("is_error").toBool()) {
+            m_claudeFailed = true;
+            const QString why = o.value("result").toString();
+            job->add((why.isEmpty() ? QStringLiteral("Claude Code could not finish (%1).").arg(o.value("subtype").toString()) : why) + "\n", Item::Error);
+        }
+        // What it wanted to do and was not let: said, with where that is decided.
+        QStringList refused;
+        for (const QJsonValue &v : o.value("permission_denials").toArray()) {
+            const QJsonObject denied = v.toObject(), input = denied.value("tool_input").toObject();
+            QString on = input.value("file_path").toString();
+            if (on.isEmpty())
+                on = input.value("command").toString().section('\n', 0, 0).left(80);
+            if (on.startsWith(job->cwd + "/"))
+                on = on.mid(job->cwd.size() + 1);
+            const QString what = denied.value("tool_name").toString() + (on.isEmpty() ? QString() : " " + on);
+            if (!refused.contains(what))
+                refused << what;
+        }
+        if (!refused.isEmpty())
+            job->add("\nNot allowed: " + refused.join(", ") + ".\n(Cell > Claude Cells says what Claude may do from a cell.)\n", Item::Error);
+    }
 }
 
 // Is the running cell asking something? Looked at every 150 ms while it runs.

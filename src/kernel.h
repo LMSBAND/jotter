@@ -29,6 +29,7 @@ namespace jot {
 QString defaultPython();
 QString bundledPython();            // "" unless Jotter was packaged with one
 QString rProgram();                 // the Rscript that R cells run with: Jotter's own if it was packaged with one, else the machine's ("": none)
+QString claudeProgram();            // Claude Code, which claude cells are put to ("": it is not installed on this machine)
 void rEnvironment(QProcessEnvironment &env);    // ...and what it needs to be told
 QProcessEnvironment pythonEnvironment(const QString &python);
 // Where `pip install` in a cell puts a library, for this Python: a folder of
@@ -55,6 +56,17 @@ public:
     ~Kernel() override;
 
     QString python;                                 // interpreter for Python cells; empty = defaultPython()
+
+    // A claude cell is something asked of Claude Code, which answers under
+    // it: started in the document's folder, as the user of this machine has
+    // it set up and signed in. Nobody is there to be asked for permission, so
+    // what would need asking is refused, unless claudeMode (the user's own
+    // setting, never a document's) is one of Claude Code's permission modes
+    // that allow more: "acceptEdits", "auto". The cell's fence line may say
+    // which conversation it goes on with (resume="..."), the document it is
+    // in (doc="..."), and a model (model="...").
+    QString claudeMode;
+    QString claudeSession() const { return m_claudeSession; }   // the conversation the last claude cell was part of ("": it had none)
 
     // Variables every cell finds in its environment, whatever its language.
     // They are the user's own (passwords, the database to use): kept in
@@ -149,6 +161,8 @@ private:
     };
     void runSession(Job *job, Session *s);
     void runOnce(Job *job);
+    void runClaude(Job *job);
+    void claudeSaid(const QByteArray &line);
     void send(Session *s, const QJsonObject &msg);
     void stopSession(Session *s);
     void readSession(Session *s);
@@ -165,6 +179,10 @@ private:
     Session *m_in = nullptr;        // the one the running cell is in (none: it is a one-shot process)
     QProcess *m_once = nullptr;     // a one-shot process
     QByteArray m_onceOut;           // what it has printed so far
+    QByteArray m_claudeBuf;         // (a claude cell) what Claude Code has sent that is not dealt with yet
+    QString m_claudeSession;
+    int m_claudeLast = 0;           // what was shown last: 1 what it said, 2 what it did
+    bool m_claudeFailed = false;
     QByteArray m_said;              // the last of that, and of what it wrote to its terminal (a question, mostly)
     bool m_passwordPrompt = false;
     int m_tty = -1;                 // our end of its terminal, while it has one

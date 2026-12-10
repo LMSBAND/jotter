@@ -554,8 +554,10 @@ static QString folderAfter(const QString &start, const QString &script)
 // there, if there is one. A name means what it means to the cell, which runs
 // in the folder the document is in - or, after a "cd" in a shell cell, in the
 // folder it has gone to by then.
-QString Editor::fileAt(const QTextCursor &at) const
+QString Editor::fileAt(const QTextCursor &at, int *lineNamed) const
 {
+    if (lineNamed)
+        *lineNamed = 0;
     const QTextBlock block = at.block();
     const Kind k = kindOf(block);
     if ((k != Code && k != Output) || tableOf(block))
@@ -579,10 +581,13 @@ QString Editor::fileAt(const QTextCursor &at) const
     QString word = line.mid(from, to - from);
     names << word;
     // ...without the line a compiler names after it (plot.py:12:3:), or the full stop of a sentence
-    static const QRegularExpression where(QStringLiteral(R"(^(.+?)(?::\d+)+:?$)"));
+    static const QRegularExpression where(QStringLiteral(R"(^(.+?):(\d+)(?::\d+)*[:.,)]*$)"));
     const auto m = where.match(word);
-    if (m.hasMatch())
+    if (m.hasMatch()) {
         names << m.captured(1);
+        if (lineNamed)
+            *lineNamed = m.captured(2).toInt();
+    }
     while (!word.isEmpty() && QStringLiteral(".,:!").contains(word.back())) {
         word.chop(1);
         names << word;
@@ -855,7 +860,8 @@ void Editor::runAll()
     for (const QTextBlock &head : cellHeads(document())) {
         QString info, code;
         cellSource(head, &info, &code);
-        if (Kernel::canRun(info))
+        // (not what was asked of Claude: that is asked again when its own cell is run, not along with everything else)
+        if (Kernel::canRun(info) && langName(info) != "claude")
             enqueue(head);
     }
 }
@@ -867,25 +873,100 @@ bool Editor::enqueue(const QTextBlock &head)
     if (!Kernel::canRun(info)) {
         const QString name = langName(info);
         emit status(name.isEmpty() ? tr("Give the cell a language to run it (click its tag).")
-                                   : tr("Jotter does not know how to run \"%1\" on this machine.").arg(name));
+                    : name == "claude" ? tr("A claude cell is put to Claude Code, which is not installed on this machine (claude.com/claude-code).")
+                                       : tr("Jotter does not know how to run \"%1\" on this machine.").arg(name));
         return false;
     }
     if (!cellState(head).isEmpty())
         return true;
+    if (langName(info) == "claude" && code.trimmed().isEmpty()) {
+        emit status(tr("Type what to ask Claude, then Ctrl+Enter."));
+        return false;
+    }
     m_queue.append(runRef(head));
     runNext();
     return true;
 }
 
+// What is under a cell, as what a run would have given: to be put back there, under more.
+QVector<Kernel::Item> Editor::said(const QTextBlock &head) const
+{
+    QVector<Kernel::Item> items;
+    QTextBlock first, last;
+    if (!cellOutputs(head, &first, &last))
+        return items;
+    const QString object(QChar::ObjectReplacementCharacter);
+    const int most = 400;       // lines: what was said longest ago goes first
+    int lines = 0;
+    for (QTextBlock b = first; b.isValid() && lines < most; b = b.next(), ++lines) {
+        const QString src = b.text() == object ? formatAt(b.position()).stringProperty(PSrc) : QString();
+        if (src.startsWith("asset:")) {
+            items.append({Kernel::Item::Image, src.mid(6)});
+        } else {
+            const Kernel::Item::Type type = b.blockFormat().boolProperty(PErr) ? Kernel::Item::Error : Kernel::Item::Text;
+            if (!items.isEmpty() && items.last().type == type && lines > 0 && b.previous().text() != object)
+                items.last().text += "\n" + b.text();
+            else
+                items.append({type, b.text()});
+        }
+        if (b == last)
+            break;
+    }
+    return items;
+}
+
+// What goes under a claude cell: what was asked, what is answered to it so
+// far, and under a line what was said before. (Of any other cell: what it printed.)
+QVector<Kernel::Item> Editor::conversation(const QVector<Kernel::Item> &items) const
+{
+    if (!m_asking)
+        return items;
+    QVector<Kernel::Item> all;
+    all.append({Kernel::Item::Text, "> " + QString(m_asked).replace("\n", "\n  ")});
+    if (!items.isEmpty())
+        all.append({Kernel::Item::Text, QString()});
+    all += items;
+    if (!m_saidBefore.isEmpty()) {
+        all.append({Kernel::Item::Text, QString()});
+        all.append({Kernel::Item::Text, QString(24, QChar(0x2500))});
+        all.append({Kernel::Item::Text, QString()});
+        all += m_saidBefore;
+    }
+    return all;
+}
+
 void Editor::runNext()
 {
     while (!m_isRunning && !m_queue.isEmpty()) {
-        const RunRef ref = m_queue.takeFirst();
-        const QTextBlock head = headOf(ref);
+        RunRef ref = m_queue.takeFirst();
+        QTextBlock head = headOf(ref);
         if (!head.isValid())
             continue;           // deleted while it waited
         QString info, code;
         cellSource(head, &info, &code);
+        m_asking = langName(info) == "claude";
+        if (m_asking) {
+            // A claude cell is where Claude is spoken to, as at a terminal:
+            // what was typed goes from it when it is sent, and is said back
+            // under it with the answer, on top of what was said before. The
+            // cell is the conversation: it goes on with its own. (Taking what
+            // was typed away is an edit like any other: Undo brings it back.)
+            m_asked = code.trimmed();
+            m_saidBefore = said(head);
+            const int at = head.position();
+            const QTextBlock tail = cellTail(head);
+            QTextCursor c(document());
+            c.beginEditBlock();
+            c.setPosition(at);
+            c.setPosition(tail.position() + tail.length() - 1, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+            c.endEditBlock();
+            head = document()->findBlock(at);
+            ref = runRef(head);
+            // which conversation, and which document it is in: neither is kept as such
+            info = withInfoValue(withInfoValue(withInfoValue(info, "session", QString()), "resume", infoValue(info, "session")),
+                                 "doc", m_store.docPath);
+        }
         m_running = ref;
         m_isRunning = true;
         m_stopped = false;
@@ -893,6 +974,8 @@ void Editor::runNext()
         m_liveSteps = -1;       // (its output is an undo step of its own)
         m_touched = false;
         const QString cwd = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
+        if (m_asking)
+            setOutputs(head, conversation({}), true);
         m_kernel->run(info, code, cwd, m_store.writeDir(),
                       [this](const QVector<Kernel::Item> &items, bool ok) { finishRun(items, ok); });
     }
@@ -909,11 +992,24 @@ void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
     m_running = RunRef();
     m_typed.clear();
     if (head.isValid()) {
-        setOutputs(head, items);
+        setOutputs(head, conversation(items));
         if (typing)
             toOutputEnd(head);
+        // A claude cell keeps which conversation it is: what is asked in it next goes on with it.
+        QString info, code;
+        cellSource(head, &info, &code);
+        const QString session = m_kernel->claudeSession();
+        if (langName(info) == "claude" && !session.isEmpty() && infoValue(info, "session") != session) {
+            relink([&session](const QString &was, const QString &, QString *now, QString *) {
+                *now = withInfoValue(was, "session", session);
+                return true;
+            }, true, head);
+        }
     }
     m_liveSteps = -1;
+    m_asking = false;
+    m_asked.clear();
+    m_saidBefore.clear();
     // Like a notebook, an error stops the cells queued behind it. Not after
     // Stop: that emptied the queue already, and what was queued since is new.
     if (!ok && !m_stopped)
@@ -1217,6 +1313,15 @@ void Editor::clearOutputs(bool all)
         c.setBlockCharFormat(tailChar);
     }
     c.endEditBlock();
+    // A claude cell with nothing under it is a conversation not yet begun.
+    if (heads.isEmpty())
+        return;
+    relink([](const QString &was, const QString &, QString *now, QString *) {
+        if (langName(was) != "claude" || infoValue(was, "session").isEmpty())
+            return false;
+        *now = withInfoValue(was, "session", QString());
+        return true;
+    }, true, all ? QTextBlock() : cellHead(textCursor().block()));
 }
 
 // What the cell printed, turned over: the last line first. The end of a long
@@ -1608,8 +1713,9 @@ int Editor::relink(const Fetch &fetch, bool quiet, const QTextBlock &only)
     }
     if (changed) {
         c.endEditBlock();
-        if (quiet)
-            noteRunEdit(steps);
+        // (a step of its own after the run's, not more of the same one: both are gone through)
+        if (quiet && doc->availableUndoSteps() != steps)
+            m_runEdits.insert(doc->availableUndoSteps(), steps);
         // Only now: highlighting inside the edit would keep the page from hearing what changed, and so from spacing it.
         for (const QTextCursor &at : touched)
             m_renderer->rehighlightRun(at.block());

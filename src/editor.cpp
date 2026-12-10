@@ -1474,7 +1474,7 @@ void Editor::showLive()
     if (items.isEmpty())
         return;         // nothing yet: what it printed last time stays until there is
     const bool typing = inRunningOutput(textCursor());
-    setOutputs(head, items, true);
+    setOutputs(head, conversation(items), true);
     if (typing)
         toOutputEnd(head);
 }
@@ -1564,30 +1564,13 @@ bool Editor::handleBackspace(QTextCursor &c)
         c.setBlockFormat(QTextBlockFormat());
         return true;
     }
-    const QTextBlock prev = block.previous(), next = block.next();
-    const bool alone = !(prev.isValid() && sameRun(prev, block)) && !(next.isValid() && sameRun(block, next));
-    if (kind == Code && alone && block.text().isEmpty()) {
-        c.setBlockFormat(QTextBlockFormat());
+    const QTextBlock prev = block.previous();
+    // The start of a cell is where Backspace stops, held down or not: the
+    // cell stays, empty or full, until its own × takes it away.
+    if (kind == Code && !(prev.isValid() && sameRun(prev, block)))
         return true;
-    }
     if (!prev.isValid() || mergeable(prev, block))
         return false;
-    if (kind == Code && kindOf(prev) == Code && langOf(prev) == langOf(block)) {
-        // two cells of one language, back to back: make them one
-        const int cell = prev.blockFormat().intProperty(PCell);
-        QVector<QTextBlock> lines;
-        const int last = runLast(block).blockNumber();
-        for (QTextBlock b = block; b.isValid() && b.blockNumber() <= last; b = b.next())
-            lines.append(b);
-        c.beginEditBlock();
-        for (const QTextBlock &b : lines) {
-            QTextBlockFormat f = b.blockFormat();
-            f.setProperty(PCell, cell);
-            QTextCursor(b).setBlockFormat(f);
-        }
-        c.endEditBlock();
-        return true;
-    }
     if (emptyParagraph(prev)) {
         removeBlock(prev);              // take out the blank line above rather than restyle this block
         return true;
@@ -1916,7 +1899,14 @@ void Editor::mousePressEvent(QMouseEvent *e)
         if (e->modifiers() & Qt::ControlModifier) {
             const QString href = anchorAt(e->pos());
             if (!href.isEmpty()) {
-                QDesktopServices::openUrl(QUrl::fromUserInput(href, m_store.docDir()));
+                followLink(href);
+                return;
+            }
+            // a file a cell names, or what it printed (an error's plot.py:12:): that file, at that line
+            int line = 0;
+            const QString file = fileAt(cursorForPosition(e->pos()), &line);
+            if (!file.isEmpty() && isTextFile(file)) {
+                emit editRequested(file, line);
                 return;
             }
         }
@@ -1961,7 +1951,8 @@ void Editor::mouseMoveEvent(QMouseEvent *e)
             shape = Qt::SizeFDiagCursor;
         else if (type == ObjFold)
             shape = Qt::PointingHandCursor;
-    } else if ((e->modifiers() & Qt::ControlModifier) && !anchorAt(e->pos()).isEmpty()) {
+    } else if ((e->modifiers() & Qt::ControlModifier)
+               && (!anchorAt(e->pos()).isEmpty() || !fileAt(cursorForPosition(e->pos())).isEmpty())) {
         shape = Qt::PointingHandCursor;
     }
     if (viewport()->cursor().shape() != shape)
@@ -2089,7 +2080,7 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
     const QString href = anchorAt(e->pos());
     if (!href.isEmpty()) {
         menu.addSeparator();
-        menu.addAction(tr("Open Link"), this, [this, href] { QDesktopServices::openUrl(QUrl::fromUserInput(href, m_store.docDir())); });
+        menu.addAction(tr("Open Link"), this, [this, href] { followLink(href); });
         menu.addAction(tr("Edit Link…"), this, &Editor::editLink);
     }
     const QTextCharFormat sel = cur.hasSelection() && cur.selectionEnd() - cur.selectionStart() == 1
@@ -2160,13 +2151,14 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         }
     }
     QString file;       // a file's name in a cell, or in what one printed: the one the selection ends in, or the one clicked
+    int fileLine = 0;
     if (cur.hasSelection()) {
         QTextCursor last(document());
         last.setPosition(cur.selectionEnd());
-        file = fileAt(last);
+        file = fileAt(last, &fileLine);
     }
     if (file.isEmpty())
-        file = fileAt(at);
+        file = fileAt(at, &fileLine);
     if (!file.isEmpty()) {
         const QFileInfo fi(file);
         const bool folder = fi.isDir();
@@ -2180,13 +2172,29 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
                 setTextCursor(at);
                 loadFileCell(file);
             });
-            menu.addAction(tr("Edit %1 in Jotter").arg(name), this, [this, file] { emit editRequested(file); });
+            menu.addAction(fileLine > 0 ? tr("Edit %1 in Jotter, at Line %2").arg(name).arg(fileLine) : tr("Edit %1 in Jotter").arg(name), this,
+                           [this, file, fileLine] { emit editRequested(file, fileLine); });
         }
         menu.addAction(folder ? tr("Open Folder") : tr("Open Containing Folder"), this, [fi, folder] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(folder ? fi.absoluteFilePath() : fi.absolutePath()));
         });
     }
     menu.exec(e->globalPos());
+}
+
+// A link: where it leads, opened by what the machine opens such things with.
+// One to a line of a file on this machine (file:///home/me/plot.py#L12) is
+// that file in a window of Jotter's own, at that line.
+void Editor::followLink(const QString &href)
+{
+    const QUrl url = QUrl::fromUserInput(href, m_store.docDir());
+    static const QRegularExpression line(QStringLiteral("^L(\\d+)$"));
+    const auto m = line.match(url.fragment());
+    if (url.isLocalFile() && m.hasMatch() && isTextFile(url.toLocalFile())) {
+        emit editRequested(url.toLocalFile(), m.captured(1).toInt());
+        return;
+    }
+    QDesktopServices::openUrl(url);
 }
 
 // ---- clipboard --------------------------------------------------------------

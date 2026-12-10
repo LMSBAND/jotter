@@ -21,6 +21,9 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QMovie>
+#include <memory>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
@@ -306,8 +309,11 @@ MainWindow::MainWindow()
     connect(m_editor, &Editor::status, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
     connect(m_editor, &Editor::zoomRequested, this, &MainWindow::zoomBy);
     connect(m_editor, &Editor::filesDropped, this, &MainWindow::dropped);
-    connect(m_editor, &Editor::editRequested, this, [](const QString &path) {
-        QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
+    connect(m_editor, &Editor::editRequested, this, [](const QString &path, int line) {
+        QStringList args = {path};
+        if (line > 0)
+            args << "--line" << QString::number(line);
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
     });
     connect(m_editor, &Editor::originalRequested, this, [this](const QString &info) {
         m_recall.load();
@@ -427,6 +433,27 @@ private:
 
 }  // namespace
 
+namespace {
+
+// A label at the foot of the window that can be clicked.
+class Pressable : public QLabel
+{
+public:
+    Pressable(QWidget *parent, std::function<void()> pressed) : QLabel(parent), m_pressed(std::move(pressed)) {}
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos()))
+            m_pressed();
+    }
+
+private:
+    std::function<void()> m_pressed;
+};
+
+}  // namespace
+
 void MainWindow::buildUi()
 {
     auto *central = new QWidget(this);
@@ -527,6 +554,8 @@ void MainWindow::buildUi()
 
     QMenu *insert = menuBar()->addMenu(tr("&Insert"));
     QAction *cell = add(insert, tr("&Code Cell"), "code-context", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_C), [ed] { ed->insertCell(); });
+    // A cell that is put to Claude Code, which answers under it (see Kernel::claudeMode).
+    add(insert, tr("Cl&aude Cell"), QString(), QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_A), [ed] { ed->insertCell(QString(), "claude"); });
     QAction *plot = add(insert, tr("&Plot"), "office-chart-line", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_P), [this] { insertPlot(); });
     QAction *picture = add(insert, tr("P&icture…"), "insert-image", QKeySequence(), [this] { insertPicture(); });
     add(insert, tr("&Meme…"), "insert-image", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_M), [this] { insertMeme(); });
@@ -655,6 +684,9 @@ void MainWindow::buildUi()
     add(seen, tr("Learn Them &Again"), QString(), QKeySequence(), [this] { learnAgain(); });
     m_forget = seen->addMenu(tr("&Forget a Folder"));
     connect(m_forget, &QMenu::aboutToShow, this, &MainWindow::fillForget);
+    // What a folder has more than once: a document that lists it.
+    m_twice = seen->addMenu(tr("What Is There &Twice"));
+    connect(m_twice, &QMenu::aboutToShow, this, &MainWindow::fillTwice);
     seen->addSeparator();
     // A cell that was seen can be the function itself instead of a copy of it: it follows the file.
     add(seen, tr("&Use the Original"), QString(), QKeySequence(), [this] { linkCell(); });
@@ -667,6 +699,35 @@ void MainWindow::buildUi()
     });
     m_seenOn->setCheckable(true);
     m_seenOn->setChecked(m_settings.value("seen", true).toBool());
+    // Whenever the window comes forward, the files of the learned folders that have changed are read again.
+    m_freshOn = add(seen, tr("&Keep Learned Folders As They Are Now"), QString(), QKeySequence(), [this](bool on) {
+        m_settings.setValue("seenFresh", on);
+        if (on)
+            freshen();
+    });
+    m_freshOn->setCheckable(true);
+    m_freshOn->setChecked(m_settings.value("seenFresh", true).toBool());
+
+    // What Claude may do from a claude cell, where nobody is asked: the user's own choice, kept on this machine.
+    QMenu *claude = cells->addMenu(tr("Clau&de Cells"));
+    auto *mayDo = new QActionGroup(this);
+    const QString mode = m_settings.value("claudeMode").toString();
+    const QVector<QPair<QString, QString>> choices = {{tr("May &Look: what needs permission is refused"), QString()},
+                                                      {tr("May &Change Files"), QStringLiteral("acceptEdits")},
+                                                      {tr("&Decides What Is Safe (auto mode)"), QStringLiteral("auto")}};
+    for (const QPair<QString, QString> &choice : choices) {
+        const QString text = choice.first, v = choice.second;
+        QAction *a = add(claude, text, QString(), QKeySequence(), [this, v](bool) {
+            m_settings.setValue("claudeMode", v);
+            m_editor->kernel()->claudeMode = v;
+        });
+        a->setCheckable(true);
+        a->setChecked(v == mode);
+        a->setObjectName("claudeMode-" + (v.isEmpty() ? QStringLiteral("look") : v));
+        mayDo->addAction(a);
+    }
+    if (!mayDo->checkedAction())
+        mayDo->actions().first()->setChecked(true);
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     m_dark = add(view, tr("&Dark Paper"), QString(), QKeySequence(), [this](bool on) {
@@ -915,11 +976,14 @@ void MainWindow::buildUi()
     m_libraries->setVisible(m_settings.value("libraries", true).toBool());
     libraries->setChecked(!m_libraries->isHidden());
 
-    m_seen = new QLabel(this);
+    m_seen = new Pressable(this, [this] { openThere(m_seenAt); });
     m_seen->setObjectName("seen");
+    m_named = new Pressable(this, [this] { openThere(m_namedAt); });
+    m_named->setObjectName("named");
     m_kernel = new QLabel(this);
     m_words = new QLabel(this);
     statusBar()->addPermanentWidget(m_seen);
+    statusBar()->addPermanentWidget(m_named);
     statusBar()->addPermanentWidget(m_kernel);
     statusBar()->addPermanentWidget(m_words);
     if (menuBar()->isNativeMenuBar()) {     // (see where it is made)
@@ -1011,6 +1075,7 @@ void MainWindow::applySettings()
     if (m_settings.contains("envSealed") || m_settings.contains("env"))
         QFile::setPermissions(m_settings.fileName(), QFile::ReadOwner | QFile::WriteOwner);     // nobody else's to read
     m_editor->kernel()->setPasswordPrompt(m_settings.value("passwordPrompt", kPromptByDefault).toBool());
+    m_editor->kernel()->claudeMode = m_settings.value("claudeMode").toString();
     m_dark->setChecked(th.dark);
     m_spell->setChecked(m_editor->renderer()->spellCheck());
 }
@@ -1212,13 +1277,132 @@ void MainWindow::changeEvent(QEvent *e)
 {
     QMainWindow::changeEvent(e);
     if (e->type() == QEvent::ActivationChange && isActiveWindow() && m_editor)
-        QTimer::singleShot(0, this, [this] { relink(false); });
+        QTimer::singleShot(0, this, [this] {
+            relink(false);
+            if (keepsFresh)
+                freshen();
+        });
+}
+
+bool MainWindow::keepsFresh = true;
+
+// The learned folders as they are now: looked through in a thread of its own
+// (a big folder takes a moment), and what it finds changed is in the file
+// that every window reads what was learned from.
+void MainWindow::freshen()
+{
+    if (!m_freshOn->isChecked() || m_freshening || (m_freshened.isValid() && m_freshened.elapsed() < 10000))
+        return;
+    m_recall.load();
+    if (m_recall.folders().isEmpty())
+        return;
+    m_freshening = true;
+    auto anew = std::make_shared<int>(0);
+    QThread *thread = QThread::create([anew] {
+        Recall recall;
+        *anew = recall.refresh();
+    });
+    connect(thread, &QThread::finished, this, [this, thread, anew] {
+        thread->deleteLater();
+        m_freshening = false;
+        m_freshened.start();
+        if (*anew) {
+            statusBar()->showMessage(*anew == 1 ? tr("Seen Before: a file that changed was read again.")
+                                                : tr("Seen Before: %L1 files that changed were read again.").arg(*anew), 5000);
+            updateSeen();
+        }
+    });
+    connect(qApp, &QCoreApplication::aboutToQuit, thread, [thread] { thread->wait(10000); });
+    thread->start();
+}
+
+void MainWindow::fillTwice()
+{
+    m_twice->clear();
+    m_recall.load();
+    for (const Recall::Folder &f : m_recall.folders()) {
+        const QString path = f.path;
+        m_twice->addAction(QDir::toNativeSeparators(path), this, [this, path] {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const QString report = copiesReport(path);
+            QApplication::restoreOverrideCursor();
+            if (report.isEmpty()) {
+                statusBar()->showMessage(tr("Nothing in %1 is there twice (six lines of code or more, the same line for line).")
+                                             .arg(QFileInfo(path).fileName()), 8000);
+                return;
+            }
+            // (a document of its own, in a window of its own: to read, to write in, to keep if it is wanted)
+            const QString dir = QDir::tempPath() + "/jotter-twice";
+            QDir().mkpath(dir);
+            QFile file(dir + "/" + tr("Twice in %1.md").arg(QFileInfo(path).fileName()));
+            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                file.write(report.toUtf8());
+                file.close();
+                QProcess::startDetached(QCoreApplication::applicationFilePath(), {file.fileName()});
+            }
+        });
+    }
+    if (m_twice->isEmpty())
+        m_twice->addAction(tr("No folder has been learned"))->setEnabled(false);
+}
+
+QString MainWindow::copiesReport(const QString &folder)
+{
+    m_recall.load();
+    const QVector<Recall::Copies> all = m_recall.copies(folder);
+    if (all.isEmpty())
+        return QString();
+    int spare = 0;
+    for (const Recall::Copies &c : all)
+        spare += c.lines * (c.places.size() - 1);
+    const int most = 80, longest = 40;
+    QString out = tr("# Twice in %1\n\n").arg(QFileInfo(folder).fileName());
+    out += tr("%1 has %L2 pieces of code in it more than once (six lines of code or more, the same line for line): "
+              "%L3 lines that are somewhere else as well. Those where the most would be saved by having them once come first. "
+              "Ctrl+click a place to open it there.\n\n").arg(QDir::toNativeSeparators(folder)).arg(all.size()).arg(spare);
+    if (all.size() > most)
+        out += tr("Here are the first %1.\n\n").arg(most);
+    for (int i = 0; i < all.size() && i < most; ++i) {
+        const Recall::Copies &c = all[i];
+        out += tr("## %1. %2 lines, in %3 places\n\n").arg(i + 1).arg(c.lines).arg(c.places.size());
+        for (const Recall::Copies::At &at : c.places) {
+            const QString path = folder + "/" + at.file;
+            out += QStringLiteral("- [%1, lines %2 to %3](%4#L%2)%5\n")
+                       .arg(QString(at.file).replace('[', "\\[").replace(']', "\\]")).arg(at.from).arg(at.to)
+                       .arg(QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded()),
+                            at.name.isEmpty() ? QString() : tr(", in %1").arg(QString(at.name).replace('_', "\\_").replace('*', "\\*")));
+        }
+        // the code itself, as the first of them has it
+        const Recall::Copies::At &first = c.places.first();
+        QFile file(folder + "/" + first.file);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QStringList lines = QString::fromUtf8(file.readAll()).replace("\r\n", "\n").split('\n');
+            QStringList code = lines.mid(first.from - 1, qMin(first.to - first.from + 1, longest));
+            int pad = std::numeric_limits<int>::max();      // flush left
+            for (const QString &l : code) {
+                if (!l.trimmed().isEmpty())
+                    pad = qMin(pad, int(l.size() - QString(l).replace(QRegularExpression("^[ \\t]+"), QString()).size()));
+            }
+            if (pad > 0 && pad != std::numeric_limits<int>::max()) {
+                for (QString &l : code)
+                    l = l.mid(pad);
+            }
+            const QString text = code.join('\n');
+            const QString fence = text.contains("```") ? QStringLiteral("````") : QStringLiteral("```");
+            const QString suffix = QFileInfo(first.file).suffix().toLower();
+            out += "\n" + fence + (suffix == "md" || suffix == "markdown" ? QString() : suffix) + "\n" + text + "\n" + fence + "\n\n";
+            if (first.to - first.from + 1 > longest)
+                out += tr("(the first %1 of its lines)\n\n").arg(longest);
+        }
+    }
+    return out;
 }
 
 // The cell the cursor is in: said at the foot of the window if two columns or more know it.
 void MainWindow::updateSeen()
 {
-    QString text, tip;
+    QString text, tip, named, namedTip;
+    There seenAt, namedAt;
     const QTextBlock head = cellHead(m_editor->textCursor().block());
     if (head.isValid() && m_seenOn->isChecked()) {
         QString info, code;
@@ -1228,6 +1412,7 @@ void MainWindow::updateSeen()
         if (!from.isEmpty()) {      // a linked cell: where it is from, and how it stands with the file
             QString newInfo, newCode;
             const Recall::Fetched how = m_recall.fetch(info, code, m_path, &newInfo, &newCode);
+            seenAt.file = m_recall.original(info);
             text = tr("From %1: %2").arg(from.section('#', 0, 0).section('/', -1), from.section('#', -1));
             text += how == Recall::EditedHere ? tr(" (changed here: it no longer follows the file)")
                     : how == Recall::NoFolder ? tr(" (its folder is not learned on this machine)")
@@ -1239,6 +1424,7 @@ void MainWindow::updateSeen()
             const Recall::Answer a = m_recall.where(code, langName(info), m_path);
             if (a.sure) {
                 const QString file = QFileInfo(a.file).fileName();
+                seenAt = {a.folder + "/" + a.file, a.line};
                 if (a.part) {       // not a whole function or cell: lines that were seen, and what they are in
                     const QString lines = a.to > a.line ? tr("lines %1 to %2").arg(a.line).arg(a.to) : tr("line %1").arg(a.line);
                     text = a.name.isEmpty() ? tr("Seen before: %1, %2").arg(file, lines) : tr("Seen before: in %1, %2, %3").arg(a.name, file, lines);
@@ -1265,6 +1451,7 @@ void MainWindow::updateSeen()
                 QStringList more;
                 if (!k.defined.isEmpty()) {
                     const Recall::Known::At &at = k.defined.first();
+                    namedAt = {at.folder + "/" + at.file, at.line};
                     said += tr(": %1, line %2").arg(QFileInfo(at.file).fileName()).arg(at.line);
                     if (k.defined.size() > 1)
                         said += tr(" (and %n more)", nullptr, k.defined.size() - 1);
@@ -1273,6 +1460,8 @@ void MainWindow::updateSeen()
                                                              QDir::toNativeSeparators(d.folder + "/" + d.file)).arg(d.line);
                 }
                 if (k.lines) {
+                    if (namedAt.file.isEmpty())
+                        namedAt.file = k.most.value(0).first;       // nobody's: the file that uses it most
                     said += QLatin1String(k.defined.isEmpty() ? ": " : ", ")
                             + (k.lines == 1 ? tr("on 1 line") : tr("on %L1 lines").arg(k.lines))
                             + (k.files == 1 ? tr(" of 1 file") : tr(" of %L1 files").arg(k.files));
@@ -1282,13 +1471,53 @@ void MainWindow::updateSeen()
                     if (k.most.size() > 12)
                         more << tr("    and %n more", nullptr, k.most.size() - 12);
                 }
-                text += (text.isEmpty() ? QString() : QStringLiteral("   \u00b7   ")) + said;
-                tip += (tip.isEmpty() ? QString() : QStringLiteral("\n\n")) + more.join('\n');
+                named = said;
+                namedTip = more.join('\n');
             }
         }
     }
-    m_seen->setText(text);
-    m_seen->setToolTip(tip);
+    auto show = [this](QLabel *label, const QString &said, QString about, const There &there) {
+        const bool opens = !said.isEmpty() && !there.file.isEmpty() && QFileInfo(there.file).isFile();
+        if (opens)
+            about += (about.isEmpty() ? QString() : QStringLiteral("\n\n")) + tr("Click to open it.");
+        label->setText(said);
+        label->setToolTip(about);
+        label->setCursor(opens ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    };
+    m_seenAt = seenAt;
+    m_namedAt = namedAt;
+    show(m_seen, text, tip, m_seenAt);
+    show(m_named, named, namedTip, m_namedAt);
+}
+
+// A click on what the foot of the window says: the file, in a window of its own, at that line.
+void MainWindow::openThere(const There &there)
+{
+    if (there.file.isEmpty() || !QFileInfo(there.file).isFile())
+        return;
+    QStringList args = {there.file};
+    if (there.line > 0)
+        args << "--line" << QString::number(there.line);
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+}
+
+// A file of code is one cell: its lines are the cell's.
+void MainWindow::goToLine(int line)
+{
+    if (m_program.isEmpty() || line < 1)
+        return;
+    const QVector<QTextBlock> heads = cellHeads(m_editor->document());
+    if (heads.isEmpty())
+        return;
+    const QTextBlock block = m_editor->document()->findBlockByNumber(heads.first().blockNumber() + line - 1);
+    if (!block.isValid())
+        return;
+    QTextCursor c(block);
+    m_editor->setTextCursor(c);
+    m_editor->ensureCursorVisible();
+    QScrollBar *bar = m_editor->verticalScrollBar();        // a third of the way down the window: what follows it shows too
+    bar->setValue(bar->value() + m_editor->cursorRect().top() - m_editor->viewport()->height() / 3);
+    m_editor->setFocus();
 }
 
 // ---- NOTICE ---------------------------------------------------------------------
