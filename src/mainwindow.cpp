@@ -20,6 +20,7 @@
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QMovie>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
@@ -79,6 +80,8 @@
 namespace jot {
 
 namespace {
+
+const char *kSite = "https://lmsband.github.io/LMS/";       // where the LMS programs are
 
 const char *kPlot = "import numpy as np\n"
                     "import matplotlib.pyplot as plt\n"
@@ -394,6 +397,36 @@ static QIcon swatch(const QColor &color, bool letter)
     return QIcon(pm);
 }
 
+namespace {
+
+// Keeps a widget in the top right corner of another, over what is in it.
+class Corner : public QObject
+{
+public:
+    Corner(QWidget *widget, QWidget *over) : QObject(widget), m_widget(widget), m_over(over)
+    {
+        widget->setParent(over);
+        over->installEventFilter(this);
+        place();
+        widget->show();
+        widget->raise();
+    }
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (o == m_over && e->type() == QEvent::Resize)
+            place();
+        return QObject::eventFilter(o, e);
+    }
+
+private:
+    void place() { m_widget->move(m_over->width() - m_widget->width() - 26, 8); m_widget->raise(); }
+    QWidget *m_widget, *m_over;
+};
+
+}  // namespace
+
 void MainWindow::buildUi()
 {
     auto *central = new QWidget(this);
@@ -405,6 +438,8 @@ void MainWindow::buildUi()
 
     // find bar
     m_findBar = new QWidget(central);
+    m_findBar->setObjectName("findBar");
+    m_findBar->setAttribute(Qt::WA_StyledBackground);
     auto *row = new QHBoxLayout(m_findBar);
     row->setContentsMargins(8, 4, 8, 4);
     m_find = new QLineEdit(m_findBar);
@@ -670,6 +705,31 @@ void MainWindow::buildUi()
         }
     }
 
+    // Around the page, the colours of the LMS programs; and in the top right
+    // corner their shakebot, which leads to where the others are.
+    setStyleSheet(chrome());
+    auto *bot = new QPushButton(this);
+    bot->setObjectName("lms");
+    bot->setFlat(true);
+    bot->setCursor(Qt::PointingHandCursor);
+    bot->setFocusPolicy(Qt::NoFocus);
+    bot->setToolTip(tr("LMS - lmsband.github.io/LMS"));
+    bot->setStyleSheet("background: transparent; border: none; padding: 0;");
+    bot->setFixedSize(40, 40);
+    auto *botPicture = new QLabel(bot);
+    auto *movie = new QMovie(":/shakebot.gif", QByteArray(), this);
+    movie->setScaledSize(QSize(40, 40));
+    botPicture->setMovie(movie);
+    botPicture->setGeometry(0, 0, 40, 40);
+    botPicture->setAttribute(Qt::WA_TransparentForMouseEvents);
+    botPicture->setStyleSheet("background: transparent;");
+    movie->start();
+    connect(bot, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
+    if (!menuBar()->isNativeMenuBar())
+        menuBar()->setCornerWidget(bot, Qt::TopRightCorner);
+    else
+        new Corner(bot, centralWidget());   // (a Mac's menus are not in the window: the corner is the one over the page's desk)
+
     // toolbar: the things reached for while writing
     QToolBar *bar = addToolBar(tr("Tools"));
     bar->setObjectName("tools");
@@ -849,12 +909,11 @@ void MainWindow::buildUi()
     // The NOTICE every LMS plugin has in its corner, in the same colours.
     m_noticeButton = new QPushButton(tr("NOTICE"), this);
     m_noticeButton->setObjectName("notice");
-    m_noticeButton->setCheckable(true);
     m_noticeButton->setFocusPolicy(Qt::NoFocus);
     m_noticeButton->setCursor(Qt::PointingHandCursor);
     m_noticeButton->setStyleSheet("QPushButton { background: #99804d; color: black; border: 0; padding: 1px 7px; font-size: 8pt; }");
     statusBar()->addPermanentWidget(m_noticeButton);
-    connect(m_noticeButton, &QPushButton::toggled, this, &MainWindow::showNotice);
+    connect(m_noticeButton, &QPushButton::clicked, this, &MainWindow::showNotice);
     connect(m_editor->kernel(), &Kernel::stateChanged, this, [this](const QString &state) {
         m_kernel->setText(state == "busy" ? tr("Python: running…") : state == "idle" ? tr("Python: ready") : QString());
     });
@@ -1167,12 +1226,51 @@ void MainWindow::updateSeen()
             const Recall::Answer a = m_recall.where(code, langName(info), m_path);
             if (a.sure) {
                 const QString file = QFileInfo(a.file).fileName();
-                text = a.name.isEmpty() ? tr("Seen before: %1, line %2").arg(file).arg(a.line)
-                                        : tr("Seen before: %1 in %2, line %3").arg(a.name, file).arg(a.line);
+                if (a.part) {       // not a whole function or cell: lines that were seen, and what they are in
+                    const QString lines = a.to > a.line ? tr("lines %1 to %2").arg(a.line).arg(a.to) : tr("line %1").arg(a.line);
+                    text = a.name.isEmpty() ? tr("Seen before: %1, %2").arg(file, lines) : tr("Seen before: in %1, %2, %3").arg(a.name, file, lines);
+                }
+                else
+                    text = a.name.isEmpty() ? tr("Seen before: %1, line %2").arg(file).arg(a.line)
+                                            : tr("Seen before: %1 in %2, line %3").arg(a.name, file).arg(a.line);
                 if (a.alike)
                     text += tr(" (and %n more like it)", nullptr, a.alike);
                 tip = tr("%1\n%2 of %3 columns stand by it: %4.")
                           .arg(QDir::toNativeSeparators(a.folder + "/" + a.file)).arg(a.agree).arg(a.of).arg(a.columns.join(", "));
+            }
+        }
+        // The name the cursor is on: where it is a function's or a class's, and how much it is used.
+        QTextCursor on = m_editor->textCursor();
+        if (!on.hasSelection())
+            on.select(QTextCursor::WordUnderCursor);
+        static const QRegularExpression name(R"(^[A-Za-z_]\w{2,}$)");
+        const QString word = on.selectedText();
+        if (!m_recall.folders().isEmpty() && name.match(word).hasMatch()) {
+            const Recall::Known k = m_recall.known(word);
+            if (!k.defined.isEmpty() || (k.lines && !k.keyword)) {
+                QString said = word;
+                QStringList more;
+                if (!k.defined.isEmpty()) {
+                    const Recall::Known::At &at = k.defined.first();
+                    said += tr(": %1, line %2").arg(QFileInfo(at.file).fileName()).arg(at.line);
+                    if (k.defined.size() > 1)
+                        said += tr(" (and %n more)", nullptr, k.defined.size() - 1);
+                    for (const Recall::Known::At &d : k.defined.mid(0, 12))
+                        more << tr("%1 %2: %3, line %4").arg(d.scope ? tr("class") : tr("function"), d.name,
+                                                             QDir::toNativeSeparators(d.folder + "/" + d.file)).arg(d.line);
+                }
+                if (k.lines) {
+                    said += QLatin1String(k.defined.isEmpty() ? ": " : ", ")
+                            + (k.lines == 1 ? tr("on 1 line") : tr("on %L1 lines").arg(k.lines))
+                            + (k.files == 1 ? tr(" of 1 file") : tr(" of %L1 files").arg(k.files));
+                    more << tr("Used in:");
+                    for (const QPair<QString, int> &f : k.most.mid(0, 12))
+                        more << QStringLiteral("    %1 (%2)").arg(QDir::toNativeSeparators(f.first)).arg(f.second);
+                    if (k.most.size() > 12)
+                        more << tr("    and %n more", nullptr, k.most.size() - 12);
+                }
+                text += (text.isEmpty() ? QString() : QStringLiteral("   \u00b7   ")) + said;
+                tip += (tip.isEmpty() ? QString() : QStringLiteral("\n\n")) + more.join('\n');
             }
         }
     }
@@ -1182,55 +1280,61 @@ void MainWindow::updateSeen()
 
 // ---- NOTICE ---------------------------------------------------------------------
 
-namespace {
-
-// Over the page until it is clicked (or NOTICE is, again).
-class Notice : public QLabel
+// As Bridge Burner says it.
+void MainWindow::showNotice()
 {
-public:
-    Notice(QWidget *over, std::function<void()> clicked) : QLabel(over), m_clicked(std::move(clicked))
-    {
-        setTextFormat(Qt::RichText);
-        setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        setWordWrap(true);
-        setStyleSheet("QLabel { background: rgba(13, 13, 13, 242); padding: 28px; }");
-        setText(MainWindow::tr(
-            "<p style='color:#e6cc80; font-size:15pt; font-weight:bold'>NOTICE: THEY ARE TRYING TO STEAL YOUR COMPUTER</p>"
-            "<p style='color:#b3b3b3; font-size:12pt'>The algorithms in our favorite software are decades old. "
-            "A mathematical model is a truth about the world, not a copyrightable product. "
-            "You do not have to stay a slave to subscription software. Install Linux. "
-            "Build your own tools. Believe in yourself.</p>"
-            "<p style='color:#80b3ff; font-size:12pt'>github.com/LMSBAND &nbsp;|&nbsp; instagram.com/LMSSKABAND</p>"));
-        over->installEventFilter(this);
-        setGeometry(over->rect());
+    if (auto *open = findChild<QDialog *>("noticeDialog")) {
+        open->raise();
+        return;
     }
-
-protected:
-    bool eventFilter(QObject *o, QEvent *e) override
-    {
-        if (o == parent() && e->type() == QEvent::Resize)
-            setGeometry(parentWidget()->rect());
-        return QLabel::eventFilter(o, e);
-    }
-    void mousePressEvent(QMouseEvent *) override { m_clicked(); }
-
-private:
-    std::function<void()> m_clicked;
-};
-
-}  // namespace
-
-void MainWindow::showNotice(bool on)
-{
-    if (on && !m_notice) {
-        m_notice = new Notice(centralWidget(), [this] { m_noticeButton->setChecked(false); });
-        m_notice->setObjectName("noticeText");
-    }
-    if (m_notice) {
-        m_notice->setVisible(on);
-        if (on)
-            m_notice->raise();
-    }
+    auto *dialog = new QDialog(this);
+    dialog->setObjectName("noticeDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("Notice"));
+    auto *box = new QVBoxLayout(dialog);
+    box->setContentsMargins(36, 28, 36, 28);
+    box->setSpacing(14);
+    auto *bot = new QLabel;
+    auto *movie = new QMovie(":/shakebot.gif", QByteArray(), dialog);
+    movie->setScaledSize(QSize(120, 120));
+    bot->setMovie(movie);
+    bot->setFixedSize(120, 120);
+    movie->start();
+    box->addWidget(bot, 0, Qt::AlignHCenter);
+    auto *head = new QLabel(tr("THEY ARE TRYING TO\nSTEAL YOUR COMPUTER"));
+    head->setObjectName("noticeText");
+    head->setAlignment(Qt::AlignCenter);
+    head->setStyleSheet("font-size: 28px; font-weight: bold; color: #FFFF00;");
+    box->addWidget(head);
+    auto *text = new QLabel(tr("The algorithms in our favorite software are decades old. "
+                               "A mathematical model is a truth about the world, not a copyrightable product. "
+                               "Our digital products are all Turing machines replicating our favorite physical machines, with math. "
+                               "You do not have to stay a slave to subscription software. "
+                               "Install Linux. Build your own tools. Believe in yourself."));
+    text->setWordWrap(true);
+    text->setFixedWidth(520);
+    text->setStyleSheet("color: #C0C0C0; font-size: 15px;");
+    box->addWidget(text, 0, Qt::AlignHCenter);
+    dialog->ensurePolished();       // (so that the text is measured in the letters it will be shown in)
+    text->ensurePolished();
+    text->setFixedHeight(text->heightForWidth(520));
+    auto *cta = new QLabel(tr("INSTALL LINUX NOW."));
+    cta->setAlignment(Qt::AlignCenter);
+    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: #FF00FF;");
+    box->addWidget(cta);
+    auto *link = new QPushButton("lmsband.github.io/LMS");
+    link->setCursor(Qt::PointingHandCursor);
+    link->setFocusPolicy(Qt::NoFocus);
+    link->setStyleSheet("background: transparent; color: #00FFFF; border: none; text-decoration: underline;");
+    connect(link, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
+    box->addWidget(link, 0, Qt::AlignHCenter);
+    auto *close = new QPushButton(tr("Close"));
+    close->setObjectName("noticeClose");
+    close->setCursor(Qt::PointingHandCursor);
+    close->setAutoDefault(false);
+    connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+    box->addWidget(close, 0, Qt::AlignHCenter);
+    dialog->open();
 }
 
 // ---- files --------------------------------------------------------------------

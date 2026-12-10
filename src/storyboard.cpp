@@ -369,7 +369,7 @@ void Storyboard::paintIcons()
             p.drawEllipse(middle, 5, 5);
         }));
     }
-    const QColor dot = palette().color(QPalette::ButtonText);
+    const QColor dot(Qt::black);        // (on the silver of the buttons around the page: see chrome())
     for (QAbstractButton *b : m_widths->buttons()) {
         const qreal radius = b->objectName().section('-', 1).toInt() / 2.4 + 0.5;
         b->setIcon(icon([&](QPainter &p) {

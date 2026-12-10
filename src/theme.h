@@ -10,8 +10,14 @@
 
 namespace jot {
 
-// An icon by its freedesktop name: from the desktop's theme, else Jotter's built-in copy.
+// An icon by its freedesktop name: Jotter's built-in copy, in the colour of
+// the window around the page (else the desktop's, if Jotter has none).
 QIcon icon(const QString &name);
+
+// How everything around the page looks: the colours of the LMS programs, as
+// Bridge Burner has them, in a style sheet for the window. The page is the
+// document's own, and is not in it.
+QString chrome();
 
 constexpr int PageWidth = 860;      // logical px of "paper"
 constexpr int PageMargin = 70;      // px between the paper edge and the text

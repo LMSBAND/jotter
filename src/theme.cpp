@@ -18,14 +18,12 @@ QIcon icon(const QString &name)
 {
     if (name.isEmpty())
         return QIcon();
-    if (QIcon::hasThemeIcon(name))
-        return QIcon::fromTheme(name);
     QFile file(":/icons/" + name + ".svg");
     if (!file.open(QIODevice::ReadOnly))
-        return QIcon();
-    // Breeze draws its symbols in one colour: make that the window's text colour.
+        return QIcon::hasThemeIcon(name) ? QIcon::fromTheme(name) : QIcon();
+    // Breeze draws its symbols in one colour: make that the colour things are written in around the page.
     QByteArray svg = file.readAll();
-    svg.replace("#232629", QGuiApplication::palette().color(QPalette::WindowText).name().toLatin1());
+    svg.replace("#232629", "#00FFFF");
     QIcon out;
     for (const int size : {22, 44, 88}) {
         QBuffer buffer(&svg);
@@ -37,6 +35,80 @@ QIcon icon(const QString &name)
             out.addPixmap(QPixmap::fromImage(image));
     }
     return out;
+}
+
+QString chrome()
+{
+    // (Courier Prime is part of Jotter: the same letters on every machine)
+    const QString family = fontOf(faceNamed("Courier Prime"), 10).family();
+    return QStringLiteral(R"(
+QMainWindow { background: #1a1a2e; }
+QMenuBar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #008080, stop:1 #16213e); color: #FFFFFF;
+           border-bottom: 3px solid #00FFFF; padding: 4px 8px; min-height: 40px; font-family: "%1"; font-weight: bold; }
+QMenuBar::item { background: transparent; padding: 6px 12px; border: 2px solid transparent; }
+QMenuBar::item:selected, QMenuBar::item:pressed { background: #FF00FF; border-color: #FFFFFF; }
+QMenu { background: #16213e; color: #00FFFF; border: 2px solid #00FFFF; padding: 4px; font-family: "%1"; }
+QMenu::item { padding: 5px 26px 5px 30px; background: transparent; }
+QMenu::item:selected { background: #FF00FF; color: #FFFFFF; }
+QMenu::item:disabled { color: #808080; }
+QMenu::separator { height: 2px; background: #008080; margin: 4px 8px; }
+QMenu::icon { left: 6px; }
+QMenu::indicator { width: 11px; height: 11px; left: 7px; border: 2px solid #808080; background: #000000; }
+QMenu::indicator:checked { border-color: #00FF00; background: #00FF00; }
+QToolBar { background: #16213e; border: none; border-bottom: 2px solid #808080; padding: 4px 6px; spacing: 3px; }
+QToolBar::separator { width: 2px; background: #008080; margin: 4px 5px; }
+QToolBar QToolButton { background: transparent; color: #00FFFF; border: 2px solid transparent; padding: 3px; font-family: "%1"; font-weight: bold; }
+QToolBar QToolButton:hover { background: #008080; border-color: #00FFFF; }
+QToolBar QToolButton:pressed, QToolBar QToolButton:checked { background: #FF00FF; border: 2px inset #FF00FF; }
+QToolBar QToolButton::menu-indicator { image: none; }
+QToolBar QToolButton#qt_toolbar_ext_button { background: #C0C0C0; border: 2px outset #C0C0C0; }
+QWidget#findBar { background: #16213e; border-top: 2px solid #808080; }
+QWidget#findBar QLineEdit { background: #000000; color: #00FF00; border: 2px inset #808080; padding: 4px; selection-background-color: #FF00FF; font-family: "%1"; }
+QWidget#findBar QToolButton { background: transparent; color: #00FFFF; border: 2px solid #008080; padding: 3px 8px; font-family: "%1"; font-weight: bold; }
+QWidget#findBar QToolButton:hover { background: #008080; border-color: #00FFFF; }
+QWidget#findBar QToolButton:pressed { background: #FF00FF; }
+QDockWidget QToolButton { background: #C0C0C0; color: #000000; border: 2px outset #C0C0C0; padding: 2px 4px; font-family: "%1"; }
+QDockWidget QToolButton#eraser { min-width: 4em; }
+QDockWidget QToolButton:hover { background: #00FFFF; }
+QDockWidget QToolButton:pressed, QDockWidget QToolButton:checked { background: #FF00FF; border-style: inset; }
+QDockWidget QToolButton:disabled { background: #808080; color: #404040; }
+QToolBar QComboBox, QDialog QComboBox, QDockWidget QComboBox { background: #000000; color: #00FF00; border: 2px inset #808080; padding: 3px 6px;
+           selection-background-color: #FF00FF; font-family: "%1"; }
+QComboBox QAbstractItemView { background: #000000; color: #00FF00; selection-background-color: #FF00FF; selection-color: #FFFFFF; border: 2px solid #00FFFF; }
+QStatusBar { background: #16213e; color: #C0C0C0; border-top: 3px solid #00FFFF; font-family: "%1"; }
+QStatusBar::item { border: none; }
+QStatusBar QLabel { background: transparent; color: #C0C0C0; font-family: "%1"; padding: 0 6px; }
+QStatusBar QLabel#seen { color: #FFFF00; }
+QDockWidget { color: #FFFF00; font-family: "%1"; font-weight: bold; }
+QDockWidget::title { background: #008080; padding: 6px 8px; border-bottom: 2px solid #00FFFF; }
+QDockWidget > QWidget { background: #1a1a2e; color: #00FFFF; font-family: "%1"; }
+QDockWidget QLabel { background: transparent; color: #00FFFF; font-family: "%1"; }
+QDockWidget QAbstractItemView, QDialog QAbstractItemView { background: #1a1a2e; color: #00FFFF; border: none; font-family: "%1";
+           selection-background-color: #FF00FF; selection-color: #FFFFFF; }
+QHeaderView::section { background: #008080; color: #FFFFFF; border: 1px solid #16213e; padding: 4px; font-family: "%1"; font-weight: bold; }
+QDialog { background: #1a1a2e; border: 3px solid #00FFFF; }
+QDialog QLabel, QDialog QCheckBox, QDialog QRadioButton, QDialog QGroupBox { background: transparent; color: #00FFFF; font-family: "%1"; }
+QDialog QPushButton, QDockWidget QPushButton { background: #C0C0C0; color: #000000; border: 2px outset #C0C0C0; padding: 6px 14px;
+           font-family: "%1"; font-weight: bold; }
+QDialog QPushButton:hover, QDockWidget QPushButton:hover { background: #00FFFF; }
+QDialog QPushButton:pressed, QDockWidget QPushButton:pressed { border-style: inset; }
+QDialog QPushButton:disabled, QDockWidget QPushButton:disabled { background: #808080; color: #404040; }
+QDialog QPushButton:default { background: #FF00FF; color: #FFFFFF; border-color: #FF00FF; }
+QDialog QPushButton:default:hover { background: #FFFF00; color: #000000; }
+QDialog QLineEdit, QDialog QPlainTextEdit, QDialog QSpinBox, QDockWidget QLineEdit { background: #000000; color: #00FF00; border: 2px inset #808080;
+           padding: 4px; selection-background-color: #FF00FF; font-family: "%1"; }
+QDialog QTextBrowser { background: #16213e; color: #C0C0C0; border: none; }
+QDialog QProgressBar { background: #000000; border: 2px inset #808080; text-align: center; color: #FFFFFF; }
+QDialog QProgressBar::chunk { background: #FF00FF; }
+QScrollBar:vertical { background: #16213e; width: 16px; }
+QScrollBar::handle:vertical { background: #008080; min-height: 30px; border: 2px outset #008080; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #16213e; height: 16px; }
+QScrollBar::handle:horizontal { background: #008080; min-width: 30px; border: 2px outset #008080; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: #16213e; }
+QToolTip { background: #000000; color: #00FFFF; border: 1px solid #00FFFF; font-family: "%1"; }
+)").arg(family);
 }
 
 static QString pick(const QStringList &candidates, const QString &fallback)
@@ -159,7 +231,7 @@ Theme::Theme(bool isDark) : dark(isDark)
 
     const QColor highlight = QGuiApplication::palette().color(QPalette::Highlight);
     if (dark) {
-        canvas = "#141414";
+        canvas = "#10101c";     // (the desk the page lies on: the window's own colour, a shade down under dark paper)
         paper = "#1e1e1e";
         text = "#dcdcdc";
         muted = "#8f959e";
@@ -170,7 +242,7 @@ Theme::Theme(bool isDark) : dark(isDark)
         link = "#8ab4f8";
         accent = highlight.lightness() > 110 ? highlight : QColor("#8ab4f8");
     } else {
-        canvas = "#e6e7ea";
+        canvas = "#1a1a2e";
         paper = "#ffffff";
         text = "#1f2328";
         muted = "#6b7280";

@@ -21,6 +21,17 @@
 // hypothesis with nothing under it loses. A column then stands by its best
 // place, and the code is taken as seen before when two or more stand by the
 // same one, the marks among them.
+//
+// That knows whole functions. A piece of one, or what stands between them
+// (the includes, a class's members, a script's own lines), is known a line at
+// a time: every line of code in the folder is a place too, read by the columns
+// that can read a line (vocab cannot: a line has no name), and each line of
+// the text is one touch, the step to the next moving every hypothesis one
+// line down. A line may be missing on either side, or not as it was. What the
+// lines are in (a function, a class) is said with where they are.
+//
+// And beside what code looks like, what it is called: every name, where it is
+// a function's or a class's, and how many lines of which files use it.
 #pragma once
 
 #include <QDateTime>
@@ -45,11 +56,32 @@ public:
         float f[Width] = {};            // the columns' readings, one after another
         quint8 has = 0;                 // bit c: column c has something to go on
     };
+    // A class (a struct, an enum): what the functions and the lines inside it belong to.
+    struct Scope {
+        QString name;
+        int file = 0, line = 0, lines = 0;
+    };
+    // One line of code, as the columns that read a line read it.
+    struct Line {
+        quint64 ink = 0;                // marks: how many of each kind; shape: how many words; edge: further in than the line before, or back out
+        quint32 names = 0;              // body: the names it uses, a bit for each
+        quint32 line = 0;               // where it is in its file, from 1
+    };
+    // A name, and how many lines of a file use it.
+    struct Use {
+        quint64 name = 0;
+        qint32 file = 0;
+        quint32 lines = 0;
+    };
     struct Folder {
         QString path;
         QDateTime when;                 // when it was last learned
         QStringList files;              // relative to path, those with something in them
         QVector<Unit> units;            // in the order of the files, and down each
+        QVector<Scope> scopes;          // likewise
+        QVector<Line> lines;            // every line of code, likewise
+        QVector<int> starts;            // where each file's lines begin among them, and at the end how many there are
+        QVector<Use> uses;              // by name, then file
     };
 
     // The functions in a piece of code, in the order they come. lang: as a cell
@@ -59,6 +91,10 @@ public:
     static QVector<Unit> read(const QString &text, const QString &lang, bool whole);
     // ...and in the cells of a Jotter document (what they printed is left out).
     static QVector<Unit> readDocument(const QString &markdown);
+    // The lines of code in a text (one with no word in it, a brace alone, says
+    // nothing and is not one), and the classes.
+    static QVector<Line> readLines(const QString &text, const QString &lang);
+    static QVector<Scope> readScopes(const QString &text, const QString &lang);
 
     explicit Recall(const QString &file = QString());   // where what was learned is kept (none given: Jotter's own data folder)
     bool load();                        // what the file holds now, if it changed since it was last read
@@ -75,10 +111,29 @@ public:
         int line = 0;
         int alike = 0;                  // other places that look exactly the same
         QStringList columns;            // the columns that stand by it
+        // The text is not a whole function or cell, but lines that were seen:
+        bool part = false;
+        int to = 0;                     // ...from `line` to this one,
+        bool scope = false;             // ...in the function `name`, or (scope) the class; "": in neither
     };
-    // Where this code was seen. notFile: a file whose own places do not count
-    // (the document the code is in).
+    // Where this code was seen: as the functions it is, or else as the lines it
+    // is. notFile: a file whose own places do not count (the document the code
+    // is in).
     Answer where(const QString &code, const QString &lang, const QString &notFile = QString()) const;
+
+    // ---- names ---------------------------------------------------------------------
+    struct Known {
+        struct At {
+            QString folder, file, name;
+            int line = 0;
+            bool scope = false;         // a class, not a function
+        };
+        QVector<At> defined;            // the functions and classes of that name
+        int lines = 0, files = 0;       // how many lines use it, in how many files
+        QVector<QPair<QString, int>> most;      // those files (their paths), the one that uses it most first
+        bool keyword = false;           // a word of a language, not a name somebody gave
+    };
+    Known known(const QString &name) const;
 
     // ---- cells that are a function from a learned folder ------------------------
     // Such a cell's fence line says where its text is from:
@@ -110,6 +165,8 @@ public:
 
 private:
     bool save() const;
+    Answer asWhole(const QString &code, const QString &lang, const QString &notFile) const;
+    Answer asLines(const QString &code, const QString &lang, const QString &notFile) const;
     QString m_file;
     QDateTime m_read;                   // the file's time when it was last read or written
     QVector<Folder> m_folders;

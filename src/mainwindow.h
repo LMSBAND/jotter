@@ -102,7 +102,7 @@ private:
     void learnAgain();
     void fillForget();
     void updateSeen();
-    void showNotice(bool on);
+    void showNotice();
 
     QString recoveryFile() const;
     void writeRecovery();
@@ -135,7 +135,6 @@ private:
     QAction *m_seenOn = nullptr;
     QMenu *m_forget = nullptr;
     QPushButton *m_noticeButton = nullptr;
-    QWidget *m_notice = nullptr;        // what NOTICE shows, over the page
     QWidget *m_findBar = nullptr;
     QDockWidget *m_shortcuts = nullptr, *m_libraries = nullptr;
     QTreeWidget *m_libraryList = nullptr;

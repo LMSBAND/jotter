@@ -141,10 +141,11 @@ done
 P=$C/PlugIns
 mkdir -p "$P/platforms" "$P/imageformats" "$P/iconengines"
 cp "$QT/plugins/platforms/libqoffscreen.dylib" "$P/platforms/"
-cp "$QT/plugins/imageformats/libqsvg.dylib" "$P/imageformats/"
+cp "$QT/plugins/imageformats/libqsvg.dylib" "$QT/plugins/imageformats/libqgif.dylib" "$P/imageformats/"
 cp "$QT/plugins/iconengines/libqsvgicon.dylib" "$P/iconengines/"
 chmod u+w "$P"/*/*.dylib
 set -- "-executable=$P/platforms/libqoffscreen.dylib" "-executable=$P/imageformats/libqsvg.dylib" \
+       "-executable=$P/imageformats/libqgif.dylib" \
        "-executable=$P/iconengines/libqsvgicon.dylib"
 if [ -f "$WORK/build/jotter-pdf" ]; then
     cp "$WORK/build/jotter-pdf" "$C/MacOS/"

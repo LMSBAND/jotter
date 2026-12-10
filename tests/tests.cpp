@@ -15,6 +15,8 @@
 #include "storyboard.h"
 #include "meme.h"
 #include "recall.h"
+#include <QMovie>
+#include <QMenuBar>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -3496,7 +3498,10 @@ static void tryRecall(const QStringList &folders)
         QFile f(path);
         return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).replace("\r\n", "\n").split('\n') : QStringList();
     };
-    auto comment = [](const QString &suffix) { return suffix == "lua" ? "--" : suffix.startsWith("jsfx") ? "//" : "#"; };
+    auto comment = [](const QString &suffix) {
+        static const QSet<QString> slashes = {"jsfx", "jsfx-inc", "cpp", "cc", "cxx", "c", "h", "hpp", "hh", "hxx"};
+        return suffix == "lua" ? "--" : slashes.contains(suffix) ? "//" : "#";
+    };
     struct Paste { QString text, lang, folder, file; int line; };
     auto pastes = [&](const Recall &from, int n, int trials, bool blind, std::mt19937 &rng) {
         QVector<Paste> out;
@@ -3524,6 +3529,117 @@ static void tryRecall(const QStringList &folders)
         all.learn(folder, &said);
         std::printf("  %s\n", qPrintable(said));
     }
+    // lines taken from anywhere in a file, whatever they are part of
+    enum How { AsWritten, Blind, OneOut, OneIn };
+    struct Piece { QString text, lang, folder, file; int from, to; };
+    auto pieces = [&](const Recall &from, int n, int trials, How how, std::mt19937 &rng) {
+        QVector<Piece> out;
+        for (int t = 0; t < trials * 30 && out.size() < trials; ++t) {
+            const Recall::Folder &folder = from.folders()[int(rng() % uint(from.folders().size()))];
+            if (folder.lines.isEmpty())
+                continue;
+            const int i = int(rng() % uint(folder.lines.size()));
+            const int f = int(std::upper_bound(folder.starts.begin(), folder.starts.end(), i) - folder.starts.begin()) - 1;
+            if (i + n > folder.starts[f + 1])
+                continue;
+            const QString file = folder.files[f], suffix = QFileInfo(file).suffix().toLower();
+            if (suffix == "md")
+                continue;
+            const QStringList lines = text(folder.path + "/" + file);
+            const int a = int(folder.lines[i].line), b = int(folder.lines[i + n - 1].line);
+            QStringList piece = lines.mid(a - 1, b - a + 1);
+            if (how == OneOut)
+                piece.removeAt(int(folder.lines[i + n / 2].line) - a);
+            if (how == OneIn)
+                piece.insert(int(folder.lines[i + n / 2].line) - a, "    someThing.neverSeen(before, 12) += other[3];");
+            QString paste = piece.join('\n');
+            if (how == Blind)
+                paste = nameless(paste, comment(suffix));
+            out.append({paste, suffix, folder.path, file, a, b});
+        }
+        return out;
+    };
+    std::printf("  %-28s %6s %8s %8s %12s %10s %8s\n", "", "pieces", "exact", "inside", "sure+wrong", "not sure", "ms each");
+    for (How how : {AsWritten, Blind, OneOut, OneIn}) {
+        for (int n : {3, 4, 6, 10, 20}) {
+            if (n < 6 && (how == OneOut || how == OneIn))
+                continue;
+            std::mt19937 rng(5);
+            const QVector<Piece> ps = pieces(all, n, 300, how, rng);
+            if (ps.isEmpty())
+                continue;
+            int exact = 0, inside = 0, wrong = 0, alike = 0;
+            QStringList misses, unsure;
+            QElapsedTimer timer;
+            timer.start();
+            for (const Piece &p : ps) {
+                const Recall::Answer a = all.where(p.text, p.lang);
+                if (!a.sure) {
+                    if (how == AsWritten && unsure.size() < 8)
+                        unsure << QString("%1:%2-%3 (%4 of %5: %6; %7 like it)").arg(p.file).arg(p.from).arg(p.to).arg(a.agree).arg(a.of).arg(a.columns.join("+")).arg(a.alike);
+                    continue;
+                }
+                const bool here = a.folder == p.folder && a.file == p.file;
+                if (here && a.part && a.line == p.from && a.to == p.to)
+                    ++exact;
+                else if (here && a.line >= p.from - 1 && a.line <= p.to)
+                    ++inside;
+                else {
+                    ++wrong;
+                    alike += a.alike > 0;
+                    if (misses.size() < 3)
+                        misses << QString("%1:%2-%3 taken for %4:%5 %6 (%7 like it, %8)").arg(p.file).arg(p.from).arg(p.to).arg(a.file).arg(a.line).arg(a.name).arg(a.alike).arg(a.columns.join("+"));
+                }
+            }
+            static const char *names[] = {"as written", "names changed", "a line taken out", "a line put in"};
+            std::printf("  %-28s %6d %7.0f%% %7.0f%% %11.0f%% %9.0f%% %8.1f   (%d of the wrong had others just like them)\n",
+                        qPrintable(QString("%1, %2 lines").arg(names[how]).arg(n)), ps.size(), 100.0 * exact / ps.size(), 100.0 * inside / ps.size(),
+                        100.0 * wrong / ps.size(), 100.0 * (ps.size() - exact - inside - wrong) / ps.size(), double(timer.elapsed()) / ps.size(), alike);
+            for (const QString &m : misses)
+                std::printf("      %s\n", qPrintable(m));
+            for (const QString &m : unsure)
+                std::printf("      not sure: %s\n", qPrintable(m));
+        }
+    }
+    // lines it has never seen: each folder's against the others
+    for (How how : {AsWritten, Blind}) {
+        for (int n : {3, 4, 6, 10, 20}) {
+            int asked = 0, sure = 0, asLines = 0;
+            QMap<QString, int> wholeBy;
+            QStringList alarms;
+            for (const QString &stranger : folders) {
+                Recall others(tmp.path() + "/others.dat"), one(tmp.path() + "/one.dat");
+                QFile::remove(tmp.path() + "/others.dat");
+                QFile::remove(tmp.path() + "/one.dat");
+                for (const QString &folder : folders) {
+                    if (folder != stranger)
+                        others.learn(folder);
+                }
+                if (!one.learn(stranger) || others.folders().isEmpty())
+                    continue;
+                std::mt19937 rng(13);
+                for (const Piece &p : pieces(one, n, 250, how, rng)) {
+                    const Recall::Answer a = others.where(p.text, p.lang);
+                    ++asked;
+                    sure += a.sure;
+                    asLines += a.sure && a.part;
+                    if (a.sure && !a.part)
+                        ++wholeBy[QString("%1 fn, %2").arg(a.functions).arg(a.columns.join("+"))];
+                    if (a.sure && a.part && alarms.size() < 6)
+                        alarms << QString("%1:%2-%3 taken for %4:%5-%6 %7 (%8 like it, %9)").arg(p.file).arg(p.from).arg(p.to).arg(a.file).arg(a.line).arg(a.to).arg(a.name).arg(a.alike).arg(a.columns.join("+"));
+                }
+            }
+            if (asked)
+                std::printf("  never seen, %s, %d lines: %d pieces, taken for something known %.1f%% (as lines %.1f%%, as a function %.1f%%)\n",
+                            how == Blind ? "names changed" : "as written", n, asked, 100.0 * sure / asked, 100.0 * asLines / asked, 100.0 * (sure - asLines) / asked);
+            for (const QString &m : alarms)
+                std::printf("      %s\n", qPrintable(m));
+            for (auto it = wholeBy.begin(); it != wholeBy.end(); ++it)
+                std::printf("      %4d as %s\n", it.value(), qPrintable(it.key()));
+        }
+    }
+    if (qEnvironmentVariableIsSet("JOTTER_RECALL_LINES"))
+        return;
     std::printf("  %-22s %6s %12s %12s %10s %8s\n", "", "pastes", "sure+right", "sure+wrong", "not sure", "ms each");
     for (bool blind : {false, true}) {
         for (int n : {1, 2, 3, 5}) {
@@ -3962,10 +4078,178 @@ static void test_recall()
         put("work/packaging/run.sh", sh);
         put("work/data/worker.R", rcode);
         put("work/build/moc_kernel.cpp", cpp);      // what was built is not what somebody wrote
+        const QString pedal =
+            "#include <QHash>\n"
+            "#include <QStringList>\n"
+            "\n"
+            "// how the pedals are wired\n"
+            "static const int kStages = 4;\n"
+            "static const double kGain[kStages] = {0.5, 1.25, 2.0, 3.75};\n"
+            "static QHash<QString, int> gKnobs = {{\"drive\", 7}, {\"tone\", 4}, {\"level\", 9}};\n"
+            "const QStringList kOrder = QStringList() << \"fuzz\" << \"chorus\" << \"delay\";\n"
+            "\n"
+            "class Pedal : public Stage\n"
+            "{\n"
+            "public:\n"
+            "    explicit Pedal(const QString &name, int stage = 0);\n"
+            "    double gain(double in) const override;\n"
+            "    void setKnob(const QString &knob, int value);\n"
+            "\n"
+            "private:\n"
+            "    QString m_name;\n"
+            "    int m_stage = 0;\n"
+            "};\n"
+            "\n"
+            "double Pedal::gain(double in) const\n"
+            "{\n"
+            "    double out = in * kGain[m_stage];\n"
+            "    if (gKnobs.value(\"drive\") > 5)\n"
+            "        out = std::tanh(out * 1.5);\n"
+            "    return out * gKnobs.value(\"level\") / 10.0;\n"
+            "}\n";
+        put("work/src/pedal.cpp", pedal);
         Recall r(code.path() + "/kept.dat");
         QString heard;
         CHECK(r.learn(code.path() + "/work", &heard));
-        CHECK(heard.contains("14 functions and cells in 4 files"));
+        CHECK(heard.contains("15 functions and cells in 5 files"));
+
+        // every line of code is a place too; a brace alone, a comment, an empty line are not
+        {
+            const QVector<Recall::Line> lines = Recall::readLines(pedal, "cpp");
+            CHECK_EQ(lines.size(), 19);
+            if (lines.size() == 19) {
+                CHECK_EQ(int(lines[0].line), 1);
+                CHECK_EQ(int(lines[2].line), 5);
+                CHECK_EQ(int(lines[7].line), 12);               // public:
+                CHECK_EQ(int(lines[8].ink >> 46) & 3, 1);       // what is under it starts further in
+                CHECK_EQ(int(lines[18].line), 27);
+                CHECK(lines[2].names != 0);
+            }
+            QVector<Recall::Scope> scopes = Recall::readScopes(pedal, "cpp");
+            CHECK_EQ(scopes.size(), 1);
+            CHECK_EQ(scopes.value(0).name, QString("Pedal"));
+            CHECK_EQ(scopes.value(0).line, 10);
+            CHECK_EQ(scopes.value(0).lines, 11);
+            scopes = Recall::readScopes(cpp, "cpp");            // a namespace is not one
+            CHECK_EQ(scopes.size(), 1);
+            CHECK_EQ(scopes.value(0).name, QString("Job"));
+            CHECK_EQ(scopes.value(0).line, 6);
+            CHECK_EQ(scopes.value(0).lines, 5);
+            scopes = Recall::readScopes(py, "py");
+            CHECK_EQ(scopes.size(), 1);
+            CHECK_EQ(scopes.value(0).name, QString("Shape"));
+            CHECK_EQ(scopes.value(0).line, 12);
+            CHECK_EQ(scopes.value(0).lines, 9);
+            scopes = Recall::readScopes("class_name Board\nextends Node\n\nfunc _ready():\n\tpass\n\nclass Wheel:\n\tvar spin = 0\n", "gd");
+            CHECK_EQ(scopes.size(), 2);
+            CHECK_EQ(scopes.value(0).name, QString("Board"));
+            CHECK_EQ(scopes.value(0).lines, 8);
+            CHECK_EQ(scopes.value(1).name, QString("Wheel"));
+            CHECK_EQ(scopes.value(1).lines, 2);
+        }
+        // what stands between functions
+        Recall::Answer part = r.where(pedal.section('\n', 4, 7), "cpp");
+        CHECK(part.sure);
+        CHECK(part.part);
+        CHECK_EQ(part.file, QString("src/pedal.cpp"));
+        CHECK_EQ(part.line, 5);
+        CHECK_EQ(part.to, 8);
+        CHECK_EQ(part.name, QString());
+        CHECK(part.columns.contains("body") && part.columns.contains("marks"));
+        CHECK_EQ(part.alike, 0);
+        // a class's members: in the class
+        part = r.where(pedal.section('\n', 12, 14), "cpp");
+        CHECK(part.sure && part.part && part.scope);
+        CHECK_EQ(part.name, QString("Pedal"));
+        CHECK_EQ(part.line, 13);
+        CHECK_EQ(part.to, 15);
+        // a piece of a function: in the function
+        part = r.where(pedal.section('\n', 23, 26), "cpp");
+        CHECK(part.sure && part.part && !part.scope);
+        CHECK_EQ(part.name, QString("Pedal::gain"));
+        CHECK_EQ(part.line, 24);
+        CHECK_EQ(part.to, 27);
+        part = r.where("for (const QString &line : text.split('\\n')) {\n    if (kind == Item::Error || !line.isEmpty())\n"
+                       "        items.append(Item{kind, line});\n}\n", "cpp");       // pasted flush left
+        CHECK(part.sure && part.part);
+        CHECK_EQ(part.file, QString("src/jobs.cpp"));
+        CHECK_EQ(part.name, QString("Job::add"));
+        CHECK_EQ(part.line, 11);
+        CHECK_EQ(part.to, 13);
+        // every name changed: there is enough punctuation in these to know them by
+        part = r.where(nameless(pedal.section('\n', 4, 7), "//"), "cpp");
+        CHECK(part.sure && part.part);
+        CHECK_EQ(part.line, 5);
+        CHECK(!part.columns.contains("body") && part.columns.contains("marks"));
+        // a line put in, and a line taken out
+        QStringList more = pedal.section('\n', 0, 7).split('\n');
+        more.insert(5, "static const char *kMaker = \"LMS\";");
+        part = r.where(more.join('\n'), "cpp");
+        CHECK(part.sure && part.part);
+        CHECK_EQ(part.line, 1);
+        CHECK_EQ(part.to, 8);
+        QStringList fewer = pedal.section('\n', 0, 7).split('\n');
+        fewer.removeAt(5);
+        part = r.where(fewer.join('\n'), "cpp");
+        CHECK(part.sure && part.part);
+        CHECK_EQ(part.line, 1);
+        CHECK_EQ(part.to, 8);
+        // never seen; and a line or two are everywhere
+        CHECK(!r.where("const int kVoices = 16;\nstatic float gTuning[kVoices] = {440.0f};\nQMap<int, Voice *> gHeld;\n"
+                       "std::atomic<bool> gPanic{false};\n", "cpp").sure);
+        CHECK(!r.where("static const int kStages = 4;\n", "cpp").sure);
+        CHECK(!r.where("    QString m_name;\n    int m_stage = 0;\n", "cpp").sure);
+
+        // names: whose they are, and how much they are used
+        Recall::Known k = r.known("gain");
+        CHECK_EQ(k.defined.size(), 1);
+        CHECK_EQ(k.defined.value(0).name, QString("Pedal::gain"));
+        CHECK_EQ(k.defined.value(0).file, QString("src/pedal.cpp"));
+        CHECK_EQ(k.defined.value(0).line, 22);
+        CHECK(!k.defined.value(0).scope);
+        CHECK_EQ(k.lines, 2);
+        CHECK_EQ(k.files, 1);
+        k = r.known("Pedal");
+        CHECK_EQ(k.defined.size(), 1);
+        CHECK(k.defined.value(0).scope);
+        CHECK_EQ(k.defined.value(0).line, 10);
+        CHECK_EQ(k.lines, 3);
+        k = r.known("kGain");               // a variable: nobody's, but used
+        CHECK(k.defined.isEmpty());
+        CHECK_EQ(k.lines, 2);
+        CHECK(!k.keyword);
+        k = r.known("QString");
+        CHECK(k.files >= 3);
+        CHECK(k.most.value(0).second >= k.most.value(1).second);
+        CHECK(r.known("return").keyword);
+        CHECK(r.known("neverSaid").defined.isEmpty() && r.known("neverSaid").lines == 0);
+
+        // kept and read again; and what was kept before lines were learned is still read
+        {
+            Recall again(code.path() + "/kept.dat");
+            CHECK(again.load());
+            CHECK(again.where(pedal.section('\n', 23, 26), "cpp").part);
+            CHECK_EQ(again.known("Pedal").lines, 3);
+            QFile old(code.path() + "/old.dat");
+            CHECK(old.open(QIODevice::WriteOnly));
+            QDataStream out(&old);
+            out.setVersion(QDataStream::Qt_5_12);
+            out.setFloatingPointPrecision(QDataStream::SinglePrecision);
+            const Recall::Folder &f = again.folders().first();
+            out << quint32(0x4a524543) << quint32(1) << quint32(1) << f.path << f.when << f.files << quint32(f.units.size());
+            for (const Recall::Unit &u : f.units) {
+                out << u.name << qint32(u.line) << qint32(u.file) << u.has;
+                for (float v : u.f)
+                    out << v;
+            }
+            old.close();
+            Recall before(code.path() + "/old.dat");
+            CHECK(before.load());
+            CHECK_EQ(before.places(), 15);
+            CHECK(before.where(blocks, "cpp").sure);                                // its functions, as ever
+            CHECK(!before.where(pedal.section('\n', 23, 26), "cpp").sure);         // no lines until it is learned again
+            CHECK(before.known("Pedal").lines == 0);
+        }
 
         Recall::Answer found = r.where(blocks, "cpp");
         CHECK(found.sure);
@@ -4020,6 +4304,20 @@ static void test_recall()
         w.learnFolder(dir.path());
         CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
         CHECK(seen->toolTip().contains("5 of 5 columns"));
+        c.setPosition(ed->document()->findBlockByNumber(2).position() + 11);       // on a name: whose it is, and how much it is used
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK_EQ(c.block().text().mid(10, 6), QString("settle"));
+        CHECK_EQ(seen->text(), QString::fromUtf8("Seen before: _end_kick in game.gd, line 11   \xC2\xB7   settle: on 1 line of 1 file"));
+        c.setPosition(ed->document()->findBlockByNumber(1).position() + 8);
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK(seen->text().endsWith("_end_kick: game.gd, line 11, on 1 line of 1 file"));
+        CHECK(seen->toolTip().contains("function _end_kick"));
+        c.setPosition(ed->document()->findBlockByNumber(1).position() + 1);
+        ed->setTextCursor(c);
+        QTest::qWait(700);
+        CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));     // on `func`: a word of the language
         c.movePosition(QTextCursor::Start);
         ed->setTextCursor(c);
         QTest::qWait(700);
@@ -4029,18 +4327,51 @@ static void test_recall()
         QTest::qWait(700);
         CHECK(seen->text().startsWith("Seen before: _end_kick"));
 
+        // the shakebot in the corner, and NOTICE as Bridge Burner says it
+        auto *bot = w.findChild<QPushButton *>("lms");
+        CHECK(bot != nullptr && bot->isVisible());
+        CHECK(bot && bot->mapTo(&w, QPoint(0, 0)).x() > w.width() - 80 && bot->mapTo(&w, QPoint(0, 0)).y() < 40);
+        CHECK(bot && bot->findChild<QLabel *>() && bot->findChild<QLabel *>()->movie() && bot->findChild<QLabel *>()->movie()->isValid());
         auto *notice = w.findChild<QPushButton *>("notice");
         CHECK(notice != nullptr);
         CHECK(w.findChild<QLabel *>("noticeText") == nullptr);
         notice->click();
+        auto *said = w.findChild<QDialog *>("noticeDialog");
+        CHECK(said != nullptr && said->isVisible());
         auto *over = w.findChild<QLabel *>("noticeText");
-        CHECK(over != nullptr && over->isVisible());
-        CHECK(over && over->text().contains("THEY ARE TRYING TO STEAL YOUR COMPUTER"));
-        CHECK(over && over->size() == w.centralWidget()->size());
-        if (over)
-            QTest::mouseClick(over, Qt::LeftButton);    // a click on it puts it away
-        CHECK(over && !over->isVisible());
-        CHECK(!notice->isChecked());
+        CHECK(over && over->text().contains("STEAL YOUR COMPUTER"));
+        const QString shots = qEnvironmentVariable("JOTTER_SHOTS");
+        if (!shots.isEmpty() && said) {
+            QTest::qWait(300);
+            w.grab().save(shots + "/window.png");
+            said->grab().save(shots + "/notice.png");
+        }
+        if (auto *close = w.findChild<QPushButton *>("noticeClose"))
+            close->click();
+        QTest::qWait(50);
+        CHECK(w.findChild<QDialog *>("noticeDialog") == nullptr || !w.findChild<QDialog *>("noticeDialog")->isVisible());
+        if (!shots.isEmpty()) {
+            if (auto *bar = w.menuBar()) {
+                QMenu *cell = nullptr;
+                for (QAction *a : bar->actions())
+                    if (a->text().remove('&') == "Cell")
+                        cell = a->menu();
+                if (cell) {
+                    cell->popup(w.mapToGlobal(QPoint(300, 60)));
+                    QTest::qWait(200);
+                    cell->grab().save(shots + "/menu.png");
+                    cell->hide();
+                }
+            }
+            if (auto *bar = w.findChild<QWidget *>("findBar"))
+                bar->show();
+            for (QDockWidget *d : w.findChildren<QDockWidget *>())
+                d->show();
+            QTest::qWait(300);
+            w.grab().save(shots + "/docks.png");
+            for (QDockWidget *d : w.findChildren<QDockWidget *>())
+                d->hide();
+        }
         ed->document()->setModified(false);
         Recall(QString()).forget(dir.path());
     }

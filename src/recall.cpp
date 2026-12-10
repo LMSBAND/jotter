@@ -36,6 +36,13 @@ const float kLeak = 0.97f;      // how much of its evidence a hypothesis keeps f
 const float kClose = 0.8f;      // a column stands by a place only if its readings there are this near, on average
 const int kMost = 24;           // functions of a text that are read: more say nothing new
 const qint64 kLongest = 2 * 1024 * 1024;    // a file longer than this is not code somebody wrote
+// A text read as lines:
+const int kMostLines = 48;      // lines of it that are read: more say nothing new
+const int kFewest = 3;          // fewer lines than this are everywhere
+const float kSubstance = 14;    // how much the lines that were found must have in them (marks and names) to count as seen,
+const float kSubstanceBlind = 20;   // ...and of marks alone, when their names are not the ones that were learned
+const int kAlikeBlind = 2;      // ...which may then be in no more other places than this
+const float kNames = 0.6f;      // two lines use the same names if this much of them are shared
 
 // ---- languages ----------------------------------------------------------------
 enum Lang { NoLang, Py, Gd, Lua, Jsfx, Cpp, Sh, R };
@@ -459,10 +466,45 @@ Braced bracedBy(const QString &stmt, QString *name, int *arity)
     return scope.match(s).hasMatch() ? Scope : Values;
 }
 
+// The name of the class, struct, union or enum a statement opens ("": it has
+// none, or it is something else: a namespace, extern "C").
+QString scopeName(const QString &stmt)
+{
+    int end = stmt.size();      // what it is made from comes after a colon that stands alone
+    for (int i = 0; i < stmt.size(); ++i) {
+        if (stmt[i] == ':' && !(i + 1 < stmt.size() && stmt[i + 1] == ':') && !(i > 0 && stmt[i - 1] == ':')) {
+            end = i;
+            break;
+        }
+    }
+    static const QRegularExpression word(R"([A-Za-z_]\w*)");
+    static const QSet<QString> kinds = {"class", "struct", "union", "enum"};
+    QString name;
+    bool kind = false;
+    int depth = 0, from = 0;        // not what stands in <>: a template's arguments
+    const QString head = stmt.left(end);
+    for (auto it = word.globalMatch(head); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        for (; from < m.capturedStart(0); ++from)
+            depth += head[from] == '<' ? 1 : head[from] == '>' ? -1 : 0;
+        if (depth > 0)
+            continue;
+        const QString w = m.captured(0);
+        if (kinds.contains(w)) {
+            kind = true;
+            name.clear();
+        }
+        else if (w != "final" && kind)
+            name = w;
+    }
+    return name;
+}
+
 // C and C++: a name, its arguments in brackets, and a body in braces, to where
 // those are closed. Looked for wherever functions are written: in the file
 // itself, a namespace, a class. What is in a function's own braces is its own.
-QVector<Found> cpp(const QStringList &lines)
+// scopes: the classes (structs, enums) that have a name, as they are met.
+QVector<Found> cpp(const QStringList &lines, QVector<Found> *scopes = nullptr)
 {
     const QString t = lines.join('\n');
     QVector<int> starts = {0};
@@ -494,6 +536,16 @@ QVector<Found> cpp(const QStringList &lines)
             int arity = 0;
             const Braced what = paren > 0 ? Values : bracedBy(stmt, &name, &arity);
             if (what == Scope) {
+                const QString named = scopes && began >= 0 ? scopeName(stmt) : QString();
+                if (!named.isEmpty()) {
+                    const int first = lineOf(began);
+                    const int close = closingBrace(t, i, indentWidth(lines[first], 4));
+                    Found r;
+                    r.name = named;
+                    r.line = first + 1;
+                    r.body = lines.mid(first, lineOf(qMin(close, t.size() - 1)) - first + 1);
+                    scopes->append(r);
+                }
                 fresh();
                 ++i;
                 continue;
@@ -676,13 +728,61 @@ QVector<Found> rlang(const QStringList &lines)
     return out;
 }
 
-// The functions of a text in a language whose functions are known.
-QVector<Found> functions(const QStringList &lines, Lang which)
+// Python and GDScript: `class Name`, and what is indented under it. A script
+// of GDScript that says its class_name is that class, all of it.
+QVector<Found> classes(const QStringList &lines, Lang which)
 {
+    static const QRegularExpression head(R"(^[ \t]*class[ \t]+([A-Za-z_]\w*))");
+    static const QRegularExpression whole(R"(^class_name[ \t]+([A-Za-z_]\w*))");
+    const QVector<bool> in = which == Py ? insideString(lines) : QVector<bool>(lines.size(), false);
+    QVector<Found> out;
+    const int n = lines.size();
+    for (int i = 0; i < n; ++i) {
+        if (in[i])
+            continue;
+        Found r;
+        r.line = i + 1;
+        int end = i;
+        QRegularExpressionMatch m = which == Gd ? whole.match(lines[i]) : QRegularExpressionMatch();
+        if (m.hasMatch()) {
+            for (int j = i + 1; j < n; ++j) {
+                if (!blank(lines[j]))
+                    end = j;
+            }
+        }
+        else {
+            m = head.match(lines[i]);
+            if (!m.hasMatch())
+                continue;
+            const int indent = indentWidth(lines[i], 8);
+            for (int j = i + 1; j < n; ++j) {
+                const QString t = lines[j].trimmed();
+                if (in[j])
+                    end = j;
+                if (in[j] || t.isEmpty() || t.startsWith('#'))
+                    continue;
+                if (indentWidth(lines[j], 8) <= indent)
+                    break;
+                end = j;
+            }
+        }
+        r.name = m.captured(1);
+        r.body = lines.mid(i, end - i + 1);
+        out.append(r);
+    }
+    return out;
+}
+
+// The functions of a text in a language whose functions are known; and, where
+// the language has them, its classes.
+QVector<Found> functions(const QStringList &lines, Lang which, QVector<Found> *scopes = nullptr)
+{
+    if (scopes && (which == Py || which == Gd))
+        *scopes = classes(lines, which);
     switch (which) {
     case NoLang: return {};
     case Py: return python(lines);
-    case Cpp: return cpp(lines);
+    case Cpp: return cpp(lines, scopes);
     case Sh: return shell(lines);
     case R: return rlang(lines);
     default: return byHead(lines, which);
@@ -730,6 +830,39 @@ bool unitLength(float *v, int dim)
     for (int i = 0; i < dim; ++i)
         v[i] /= n;
     return true;
+}
+
+// Marks: how many of each kind of punctuation a line of code has; the last is
+// numbers (not digits inside names).
+void countMarks(const QString &c, int count[10])
+{
+    QChar before = '\n';
+    for (const QChar ch : c) {
+        switch (ch.unicode()) {
+        case '(': ++count[0]; break;
+        case '.': ++count[1]; break;
+        case ',': ++count[2]; break;
+        case '=': ++count[3]; break;
+        case ':': ++count[4]; break;
+        case '-': case '+': case '*': case '/': case '%': ++count[5]; break;
+        case '<': case '>': case '!': case '&': case '|': ++count[6]; break;
+        case '[': case '{': ++count[7]; break;
+        case '"': case '\'': ++count[8]; break;
+        default:
+            if (ch.unicode() < 128 && ch.isDigit() && !wordChar(before) && before != '.')
+                ++count[9];
+        }
+        before = ch;
+    }
+}
+
+// A line of code without its comment, and the space it ends in.
+QString codeOf(const QString &line, const QString &comment)
+{
+    QString c = line.section(comment, 0, 0);
+    while (!c.isEmpty() && c.back().isSpace())
+        c.chop(1);
+    return c;
 }
 
 Recall::Unit featurise(const Found &r, const QString &comment)
@@ -794,9 +927,7 @@ Recall::Unit featurise(const Found &r, const QString &comment)
     // What an eye sees of it without reading: the code, with comments and empty lines gone.
     QStringList code;
     for (const QString &l : r.body) {
-        QString c = l.section(comment, 0, 0);
-        while (!c.isEmpty() && c.back().isSpace())
-            c.chop(1);
+        const QString c = codeOf(l, comment);
         if (!c.isEmpty())
             code.append(c);
     }
@@ -838,34 +969,138 @@ Recall::Unit featurise(const Found &r, const QString &comment)
     f[bands] = std::log1p(float(n));
     u.has |= 1 << Recall::Edge;
 
-    // marks: how many of each which of punctuation; the last is numbers (not digits inside names)
+    // marks: how many of each kind of punctuation
     int count[10] = {};
-    QChar before = '\n';
-    for (const QString &c : code) {
-        for (const QChar ch : c) {
-            switch (ch.unicode()) {
-            case '(': ++count[0]; break;
-            case '.': ++count[1]; break;
-            case ',': ++count[2]; break;
-            case '=': ++count[3]; break;
-            case ':': ++count[4]; break;
-            case '-': case '+': case '*': case '/': case '%': ++count[5]; break;
-            case '<': case '>': case '!': case '&': case '|': ++count[6]; break;
-            case '[': case '{': ++count[7]; break;
-            case '"': case '\'': ++count[8]; break;
-            default:
-                if (ch.unicode() < 128 && ch.isDigit() && !wordChar(before) && before != '.')
-                    ++count[9];
-            }
-            before = ch;
-        }
-        before = '\n';
-    }
+    for (const QString &c : code)
+        countMarks(c, count);
     f = u.f + kAt[Recall::Marks];
     for (int i = 0; i < 10; ++i)
         f[i] = std::log1p(float(count[i]));
     u.has |= 1 << Recall::Marks;
     return u;
+}
+
+// ---- what the columns read of one line -----------------------------------------
+// A name as a number that is the same wherever and whenever it is worked out.
+quint64 nameHash(const QString &name)
+{
+    quint64 h = 1469598103934665603ULL;
+    for (const QChar ch : name) {
+        h ^= ch.unicode();
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// A line's ink: ten marks of four bits each, then six bits of how many words,
+// then two of its step (0: as far in as the line before, 1: further, 2: back out).
+const quint64 kMarksOf = (quint64(1) << 40) - 1;
+int wordsOf(quint64 ink) { return int(ink >> 40) & 63; }
+int stepOf(quint64 ink) { return int(ink >> 46) & 3; }
+int bitsOf(quint32 v)
+{
+    int n = 0;
+    for (; v; v &= v - 1)
+        ++n;
+    return n;
+}
+
+// The lines of code among these, the first of which is line `first` of its
+// file. uses: the names in them, and on how many lines each.
+void lineReadings(const QStringList &lines, const QString &comment, int first, QVector<Recall::Line> *out, QHash<quint64, int> *uses)
+{
+    int before = -1;        // how far in the line of code before this one starts
+    QVector<quint64> named;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString c = codeOf(lines[i], comment);
+        int words = 0;
+        quint32 names = 0;
+        named.clear();
+        for (int p = 0; p < c.size(); ++p) {
+            if (!wordChar(c[p]))
+                continue;
+            int e = p + 1;
+            while (e < c.size() && wordChar(c[e]))
+                ++e;
+            ++words;
+            if (e - p >= 3 && (c[p] == '_' || (c[p].unicode() < 128 && c[p].isLetter()))) {
+                const quint64 h = nameHash(c.mid(p, e - p));
+                names |= quint32(1) << ((h ^ (h >> 29)) & 31);
+                if (uses && !named.contains(h))
+                    named.append(h);
+            }
+            p = e - 1;
+        }
+        if (!words)
+            continue;       // nothing, or a brace alone
+        int count[10] = {};
+        countMarks(c, count);
+        Recall::Line l;
+        for (int d = 0; d < 10; ++d)
+            l.ink |= quint64(qMin(count[d], 15)) << (4 * d);
+        l.ink |= quint64(qMin(words, 63)) << 40;
+        const int in = indentWidth(lines[i], 4);
+        l.ink |= quint64(before < 0 || in == before ? 0 : in > before ? 1 : 2) << 46;
+        before = in;
+        l.names = names;
+        l.line = quint32(first + i);
+        out->append(l);
+        for (quint64 h : named)
+            ++(*uses)[h];
+    }
+}
+
+// How near two lines' marks are: 1 the same, less than 0 they contradict
+// (as a function's do: counts taken as their logarithms).
+float marksNear(quint64 a, quint64 b)
+{
+    a &= kMarksOf;
+    b &= kMarksOf;
+    if (a == b)
+        return 1;
+    static float near[16][16];
+    static bool made = false;
+    if (!made) {
+        const float tol = kTol[kAt[Recall::Marks]];
+        for (int x = 0; x < 16; ++x) {
+            for (int y = 0; y < 16; ++y) {
+                const float off = std::fabs(std::log1p(float(x)) - std::log1p(float(y)));
+                near[x][y] = off > 2 * tol ? -1 : qMax(0.0f, 1 - off / tol);
+            }
+        }
+        made = true;
+    }
+    float sum = 0;
+    for (int d = 0; d < 10; ++d, a >>= 4, b >>= 4) {
+        const float n = near[a & 15][b & 15];
+        if (n < 0)
+            return -1;
+        sum += n;
+    }
+    return sum / 10;
+}
+
+// How much a line has in it to be told by: its marks and its names.
+float substanceOf(const Recall::Line &l)
+{
+    int n = bitsOf(l.names);
+    for (quint64 m = l.ink & kMarksOf; m; m >>= 4)
+        n += int(m & 15);
+    return float(n);
+}
+
+// Words of the languages themselves: nobody gave them, and they are everywhere.
+bool languageWord(const QString &word)
+{
+    static const QStringList words = QString(
+        "False None True and assert async await break case catch class const continue def del delete elif else enum except "
+        "export extends extern false final finally for from func function global goto import include inline lambda local "
+        "match namespace new nil not null nullptr operator override pass private protected public raise repeat return self "
+        "signal sizeof static struct super switch template then this throw true try typedef typename union until using var "
+        "virtual void while with yield done esac elseif endif auto bool char double float int long short unsigned signed "
+        "print echo exit define ifdef ifndef pragma onready preload tool library require TRUE FALSE NULL").split(' ');
+    static const QSet<QString> set(words.begin(), words.end());
+    return set.contains(word);
 }
 
 // ---- a folder's files -------------------------------------------------------------
@@ -902,39 +1137,64 @@ QString Recall::columnName(int column)
     return column >= 0 && column < Columns ? QString::fromLatin1(names[column]) : QString();
 }
 
-QVector<Recall::Unit> Recall::read(const QString &text, const QString &lang, bool whole)
+namespace {
+
+QStringList linesOfText(const QString &text)
 {
     QString t = text;
     t.replace("\r\n", "\n");
-    const QStringList lines = t.split('\n');
+    return t.split('\n');
+}
+
+// All that is read of a text, or of a file.
+struct Reading {
+    QVector<Recall::Unit> units;
+    QVector<Recall::Scope> scopes;
+    QVector<Recall::Line> lines;
+    QHash<quint64, int> uses;
+};
+
+// Code: its functions (see Recall::read), and with `all` its classes, lines and names as well.
+// first: the line of its file that lines[0] is.
+void readCode(const QStringList &lines, const QString &lang, bool whole, bool all, int first, Reading *into)
+{
     Lang which = whichLang(lang);
     if (which == NoLang && lang.trimmed().isEmpty())
         which = guess(lines);
-    const QVector<Found> raws = functions(lines, which);
+    QVector<Found> scopes;
+    const QVector<Found> raws = functions(lines, which, all ? &scopes : nullptr);
     const QString comment = commentOf(lang, which);
-    QVector<Unit> out;
+    const int had = into->units.size();
     for (const Found &r : raws)
-        out.append(featurise(r, comment));
-    if (out.isEmpty() && whole) {
+        into->units.append(featurise(r, comment));
+    if (into->units.size() == had && whole) {
         Found r;
         r.body = lines;
         while (!r.body.isEmpty() && blank(r.body.last()))
             r.body.removeLast();
         if (!r.body.isEmpty()) {
             r.depth = indentDepth(r.body, 0);
-            out.append(featurise(r, comment));
+            into->units.append(featurise(r, comment));
         }
     }
-    return out;
+    for (int i = had; i < into->units.size(); ++i)
+        into->units[i].line += first - 1;
+    if (!all)
+        return;
+    for (const Found &r : scopes) {
+        Recall::Scope scope;
+        scope.name = r.name;
+        scope.line = r.line + first - 1;
+        scope.lines = r.body.size();
+        into->scopes.append(scope);
+    }
+    lineReadings(lines, comment, first, &into->lines, &into->uses);
 }
 
-QVector<Recall::Unit> Recall::readDocument(const QString &markdown)
+// A Jotter document: the code in its cells (what they printed is left out).
+void readCells(const QStringList &lines, bool all, Reading *into)
 {
     static const QRegularExpression fence(R"(^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$)");
-    QString t = markdown;
-    t.replace("\r\n", "\n");
-    const QStringList lines = t.split('\n');
-    QVector<Unit> out;
     for (int i = 0; i < lines.size(); ++i) {
         const QRegularExpressionMatch m = fence.match(lines[i]);
         if (!m.hasMatch())
@@ -947,16 +1207,51 @@ QVector<Recall::Unit> Recall::readDocument(const QString &markdown)
                 break;
         }
         const QString lang = langName(m.captured(2));
-        if (lang != "output") {
-            const QVector<Unit> units = read(QStringList(lines.mid(i + 1, end - i - 1)).join('\n'), lang, true);
-            for (Unit u : units) {
-                u.line += i + 1;
-                out.append(u);
-            }
-        }
+        if (lang != "output")
+            readCode(lines.mid(i + 1, end - i - 1), lang, true, all, i + 2, into);
         i = end;
     }
-    return out;
+}
+
+// A file of a folder, going by its suffix.
+Reading readFile(const QString &text, const QString &suffix)
+{
+    Reading r;
+    if (suffix == "md" || suffix == "markdown")
+        readCells(linesOfText(text), true, &r);
+    else
+        readCode(linesOfText(text), suffix, false, true, 1, &r);
+    return r;
+}
+
+}  // namespace
+
+QVector<Recall::Unit> Recall::read(const QString &text, const QString &lang, bool whole)
+{
+    Reading r;
+    readCode(linesOfText(text), lang, whole, false, 1, &r);
+    return r.units;
+}
+
+QVector<Recall::Unit> Recall::readDocument(const QString &markdown)
+{
+    Reading r;
+    readCells(linesOfText(markdown), false, &r);
+    return r.units;
+}
+
+QVector<Recall::Line> Recall::readLines(const QString &text, const QString &lang)
+{
+    Reading r;
+    readCode(linesOfText(text), lang, false, true, 1, &r);
+    return r.lines;
+}
+
+QVector<Recall::Scope> Recall::readScopes(const QString &text, const QString &lang)
+{
+    Reading r;
+    readCode(linesOfText(text), lang, false, true, 1, &r);
+    return r.scopes;
 }
 
 // ---- what was learned ----------------------------------------------------------------
@@ -968,7 +1263,7 @@ Recall::Recall(const QString &file)
 
 namespace {
 const quint32 kMagic = 0x4a524543;      // "JREC"
-const quint32 kVersion = 1;
+const quint32 kVersion = 2;         // 1 had functions and cells only: it is still read
 }
 
 bool Recall::load()
@@ -990,7 +1285,7 @@ bool Recall::load()
     in.setFloatingPointPrecision(QDataStream::SinglePrecision);
     quint32 magic = 0, version = 0, count = 0;
     in >> magic >> version >> count;
-    if (magic != kMagic || version != kVersion)
+    if (magic != kMagic || version < 1 || version > kVersion)
         return false;
     QVector<Folder> folders;
     for (quint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i) {
@@ -1010,6 +1305,49 @@ bool Recall::load()
                 in.setStatus(QDataStream::ReadCorruptData);
             folder.units.append(u);
         }
+        const int files = folder.files.size();
+        if (version >= 2) {
+            quint32 scopes = 0, lines = 0, uses = 0;
+            in >> scopes;
+            for (quint32 k = 0; k < scopes && in.status() == QDataStream::Ok; ++k) {
+                Scope sc;
+                qint32 file = 0, line = 0, count = 0;
+                in >> sc.name >> file >> line >> count;
+                sc.file = file;
+                sc.line = line;
+                sc.lines = count;
+                if (file < 0 || file >= files)
+                    in.setStatus(QDataStream::ReadCorruptData);
+                folder.scopes.append(sc);
+            }
+            in >> lines;
+            folder.lines.reserve(int(qMin(lines, quint32(50000000))));
+            for (quint32 k = 0; k < lines && in.status() == QDataStream::Ok; ++k) {
+                Line l;
+                in >> l.ink >> l.names >> l.line;
+                folder.lines.append(l);
+            }
+            for (int k = 0; k <= files && in.status() == QDataStream::Ok; ++k) {
+                qint32 at = 0;
+                in >> at;
+                if (at < (k ? folder.starts.last() : 0) || at > folder.lines.size())
+                    in.setStatus(QDataStream::ReadCorruptData);
+                folder.starts.append(at);
+            }
+            if (in.status() == QDataStream::Ok && folder.starts.last() != folder.lines.size())
+                in.setStatus(QDataStream::ReadCorruptData);
+            in >> uses;
+            folder.uses.reserve(int(qMin(uses, quint32(50000000))));
+            for (quint32 k = 0; k < uses && in.status() == QDataStream::Ok; ++k) {
+                Use u;
+                in >> u.name >> u.file >> u.lines;
+                if (u.file < 0 || u.file >= files)
+                    in.setStatus(QDataStream::ReadCorruptData);
+                folder.uses.append(u);
+            }
+        }
+        else
+            folder.starts = QVector<int>(files + 1, 0);     // learned before lines were: it has none until it is learned again
         folders.append(folder);
     }
     if (in.status() != QDataStream::Ok)
@@ -1036,6 +1374,17 @@ bool Recall::save() const
             for (float v : u.f)
                 out << v;
         }
+        out << quint32(folder.scopes.size());
+        for (const Scope &sc : folder.scopes)
+            out << sc.name << qint32(sc.file) << qint32(sc.line) << qint32(sc.lines);
+        out << quint32(folder.lines.size());
+        for (const Line &l : folder.lines)
+            out << l.ink << l.names << l.line;
+        for (int at : folder.starts)
+            out << qint32(at);
+        out << quint32(folder.uses.size());
+        for (const Use &u : folder.uses)
+            out << u.name << u.file << u.lines;
     }
     return f.commit();
 }
@@ -1064,20 +1413,35 @@ bool Recall::learn(const QString &path, QString *said)
         if (!f.open(QIODevice::ReadOnly))
             continue;
         const QString text = QString::fromUtf8(f.readAll());
-        const QString suffix = QFileInfo(rel).suffix().toLower();
-        QVector<Unit> units = suffix == "md" || suffix == "markdown" ? readDocument(text) : read(text, suffix, false);
-        if (units.isEmpty())
+        Reading r = readFile(text, QFileInfo(rel).suffix().toLower());
+        if (r.units.isEmpty() && r.lines.isEmpty())
             continue;
-        for (Unit &u : units) {
-            u.file = folder.files.size();
+        const int file = folder.files.size();
+        for (Unit &u : r.units) {
+            u.file = file;
             folder.units.append(u);
+        }
+        for (Scope &sc : r.scopes) {
+            sc.file = file;
+            folder.scopes.append(sc);
+        }
+        folder.starts.append(folder.lines.size());
+        folder.lines += r.lines;
+        for (auto it = r.uses.constBegin(); it != r.uses.constEnd(); ++it) {
+            Use u;
+            u.name = it.key();
+            u.file = file;
+            u.lines = quint32(it.value());
+            folder.uses.append(u);
         }
         folder.files.append(rel);
     }
+    folder.starts.append(folder.lines.size());
+    std::sort(folder.uses.begin(), folder.uses.end(), [](const Use &a, const Use &b) { return a.name != b.name ? a.name < b.name : a.file < b.file; });
     const QString name = QFileInfo(folder.path).fileName();
-    if (folder.units.isEmpty()) {
+    if (folder.units.isEmpty() && folder.lines.isEmpty()) {
         if (said)
-            *said = QObject::tr("Nothing to learn in %1: no functions, and no documents with cells.").arg(name);
+            *said = QObject::tr("Nothing to learn in %1: no code, and no documents with cells.").arg(name);
         return false;
     }
     load();     // another window may have learned something since
@@ -1087,7 +1451,8 @@ bool Recall::learn(const QString &path, QString *said)
     const bool kept = save();
     m_read = QFileInfo(m_file).lastModified();
     if (said)
-        *said = kept ? QObject::tr("Learned %1: %L2 functions and cells in %L3 files.").arg(name).arg(folder.units.size()).arg(folder.files.size())
+        *said = kept ? QObject::tr("Learned %1: %L2 functions and cells in %L3 files, %L4 lines of code.")
+                           .arg(name).arg(folder.units.size()).arg(folder.files.size()).arg(folder.lines.size())
                      : QObject::tr("Learned %1, but could not keep it: %2 cannot be written.").arg(name, m_file);
     return true;
 }
@@ -1105,6 +1470,25 @@ void Recall::forget(const QString &path)
 
 Recall::Answer Recall::where(const QString &code, const QString &lang, const QString &notFile) const
 {
+    // A function that nearly every column knows is that function. Short of
+    // that (its names were changed; or the text is not a function at all, and
+    // only has the outline of one), its lines are asked as well, and believed
+    // where they say something else.
+    Answer whole = asWhole(code, lang, notFile);
+    if (whole.sure && whole.agree >= 4)
+        return whole;
+    Answer lines = asLines(code, lang, notFile);
+    if (!lines.sure)
+        return whole;
+    if (whole.sure && whole.folder == lines.folder && whole.file == lines.file && whole.line >= lines.line - 1 && whole.line <= lines.to)
+        return whole;
+    lines.functions = whole.functions;
+    return lines;
+}
+
+// The functions the text is (or the one thing, if it has none), each a touch.
+Recall::Answer Recall::asWhole(const QString &code, const QString &lang, const QString &notFile) const
+{
     Answer answer;
     QVector<Unit> q = read(code, lang, true);
     if (q.size() > kMost)
@@ -1119,6 +1503,9 @@ Recall::Answer Recall::where(const QString &code, const QString &lang, const QSt
     }
     for (int c = 0; c < Columns; ++c)
         answer.of += active[c];
+    // A text with no function in it is not a function: it can be a cell that
+    // has none either, and that is all (what it is a piece of, its lines say).
+    const bool bare = q.size() == 1 && q[0].name.isEmpty();
 
     // Every place is where the text might begin. A column that finds nothing
     // against a place, all the way down the text, may stand by it.
@@ -1134,7 +1521,7 @@ Recall::Answer Recall::where(const QString &code, const QString &lang, const QSt
             skip = folder.files.indexOf(not_.mid(folder.path.size() + 1));
         const QVector<Unit> &units = folder.units;
         for (int s = 0; s < units.size(); ++s) {
-            if (units[s].file == skip)
+            if (units[s].file == skip || (bare && !units[s].name.isEmpty()))
                 continue;
             Place place{fi, s, {}, 0};
             for (int c = 0; c < Columns; ++c) {
@@ -1240,6 +1627,241 @@ Recall::Answer Recall::where(const QString &code, const QString &lang, const QSt
             answer.columns.append(columnName(c));
     }
     return answer;
+}
+
+// The lines of code the text is, each a touch: every line of a learned file is
+// where the text might begin, and each next line of it is looked for one line
+// further down. A line that is not there is passed over (the text was
+// changed), as is one of the file's that the text has not, or one of the
+// text's that the file has not; but only so many.
+Recall::Answer Recall::asLines(const QString &code, const QString &lang, const QString &notFile) const
+{
+    Answer answer;
+    const QStringList text = linesOfText(code);
+    Lang which = whichLang(lang);
+    if (which == NoLang && lang.trimmed().isEmpty())
+        which = guess(text);
+    QVector<Line> q;
+    lineReadings(text, commentOf(lang, which), 1, &q, nullptr);
+    if (q.size() > kMostLines)
+        q.resize(kMostLines);
+    const int n = q.size();
+    if (n < kFewest || m_folders.isEmpty())
+        return answer;
+    const int slack = n / 5;
+    // What each line has to be told by; and without its names, where a line
+    // that looks like one before it (an #include under an #include) adds nothing.
+    QVector<float> substance(n), blind(n);
+    bool active[Columns] = {};
+    active[Shape] = active[Edge] = active[Marks] = true;
+    for (int k = 0; k < n; ++k) {
+        substance[k] = substanceOf(q[k]);
+        active[Body] |= q[k].names != 0;
+        bool again = false;
+        for (int b = 0; b < k && !again; ++b)
+            again = ((q[b].ink ^ q[k].ink) & ((quint64(1) << 46) - 1)) == 0;
+        Line bare = q[k];
+        bare.names = 0;
+        blind[k] = again ? 0 : substanceOf(bare);
+    }
+    for (int c = 0; c < Columns; ++c)
+        answer.of += active[c];
+
+    struct Place { int folder, first, last; float e[Columns]; quint8 clean; float substance, blind; };
+    QVector<Place> placed;
+    float top[Columns];
+    std::fill(top, top + Columns, -std::numeric_limits<float>::infinity());
+    const QString not_ = notFile.isEmpty() ? QString() : QFileInfo(notFile).absoluteFilePath();
+    for (int fi = 0; fi < m_folders.size(); ++fi) {
+        const Folder &folder = m_folders[fi];
+        int skip = -1;
+        if (!not_.isEmpty() && not_.startsWith(folder.path + "/"))
+            skip = folder.files.indexOf(not_.mid(folder.path.size() + 1));
+        const Line *L = folder.lines.constData();
+        for (int file = 0; file + 1 < folder.starts.size(); ++file) {
+            if (file == skip)
+                continue;
+            const int end = folder.starts[file + 1];
+            for (int s = folder.starts[file]; s + n - slack <= end; ++s) {
+                int at = s, miss = 0, first = -1, last = -1;
+                bool missed = false;
+                float e[Columns] = {}, found = 0, foundBlind = 0;
+                int hit[Columns] = {}, had[Columns] = {};
+                for (int k = 0; k < n; ++k) {
+                    const Line &t = q[k];
+                    int j = -1;
+                    float marks = at < end ? marksNear(t.ink, L[at].ink) : -1;
+                    if (marks >= kClose)
+                        j = at;
+                    else if (first >= 0 && miss < slack && at + 1 < end && (marks = marksNear(t.ink, L[at + 1].ink)) >= kClose) {
+                        j = at + 1;         // the file has a line here that the text has not
+                        ++miss;
+                    }
+                    else if (first >= 0 && missed && at - 1 > last && (marks = marksNear(t.ink, L[at - 1].ink)) >= kClose)
+                        j = at - 1;         // the text had one that the file has not
+                    ++had[Shape];
+                    had[Body] += t.names != 0;
+                    if (j < 0) {
+                        if (++miss > slack)
+                            break;
+                        missed = true;
+                        ++at;
+                        continue;
+                    }
+                    const Line &l = L[j];
+                    e[Marks] += marks;
+                    const int words = wordsOf(t.ink), off = qAbs(words - wordsOf(l.ink));
+                    if (off == 0 || (off == 1 && words >= 6)) {
+                        ++hit[Shape];
+                        e[Shape] += off ? 0.5f : 1.0f;
+                    }
+                    if (t.names) {
+                        const float shared = float(bitsOf(t.names & l.names)) / float(bitsOf(t.names | l.names));
+                        if (shared >= kNames) {
+                            ++hit[Body];
+                            e[Body] += shared;
+                        }
+                    }
+                    if (first >= 0 && j == last + 1 && !missed) {      // the line before it is the one before it in the text too
+                        ++had[Edge];
+                        if (stepOf(t.ink) == stepOf(l.ink)) {
+                            ++hit[Edge];
+                            e[Edge] += 1;
+                        }
+                    }
+                    found += substance[k];
+                    foundBlind += blind[k];
+                    if (first < 0)
+                        first = j;
+                    last = j;
+                    missed = false;
+                    at = j + 1;
+                }
+                if (miss > slack || first < 0)
+                    continue;
+                Place place{fi, first, last, {}, quint8(1 << Marks), found, foundBlind};
+                for (int c = 0; c < Columns; ++c) {
+                    place.e[c] = e[c];
+                    if (c != Marks && c != Vocab && active[c] && had[c] > 0 && hit[c] >= kClose * had[c])
+                        place.clean |= 1 << c;
+                    if (place.clean & (1 << c))
+                        top[c] = qMax(top[c], e[c]);
+                }
+                placed.append(place);
+            }
+        }
+    }
+
+    // As with functions: the place the most columns stand by, the marks among them.
+    const float eps = 1e-4f;
+    auto stands = [&](const Place &p) {
+        quint8 by = 0;
+        for (int c = 0; c < Columns; ++c) {
+            if ((p.clean & (1 << c)) && p.e[c] >= top[c] - eps)
+                by |= 1 << c;
+        }
+        return by;
+    };
+    auto total = [&](const Place &p) {
+        float sum = 0;
+        for (int c = 0; c < Columns; ++c)
+            sum += p.e[c];
+        return sum;
+    };
+    int best = -1, bestCount = 0;
+    quint8 bestBy = 0;
+    float bestTotal = 0;
+    for (int i = 0; i < placed.size(); ++i) {
+        const quint8 by = stands(placed[i]);
+        if (!(by & (1 << Marks)))
+            continue;
+        const int count = bitsOf(by);
+        const float sum = total(placed[i]);
+        if (best < 0 || count > bestCount || (count == bestCount && sum > bestTotal + eps)) {
+            best = i;
+            bestCount = count;
+            bestBy = by;
+            bestTotal = sum;
+        }
+    }
+    if (best < 0)
+        return answer;
+    for (int i = 0; i < placed.size(); ++i)
+        answer.alike += i != best && stands(placed[i]) == bestBy && std::fabs(total(placed[i]) - bestTotal) <= eps;
+    const Place &place = placed[best];
+    const Folder &folder = m_folders[place.folder];
+    const int file = int(std::upper_bound(folder.starts.begin(), folder.starts.end(), place.first) - folder.starts.begin()) - 1;
+    // Lines whose names are the ones that were learned are known by a few of
+    // them. With other names (or none) it is only their punctuation that is
+    // known, which a great many lines share: there must be more to them, and
+    // hardly anywhere else they could be.
+    const bool named = bestBy & (1 << Body);
+    answer.agree = bestCount;
+    answer.sure = bestCount >= 2 && (named ? place.substance >= kSubstance : place.blind >= kSubstanceBlind && answer.alike <= kAlikeBlind);
+    answer.part = true;
+    answer.folder = folder.path;
+    answer.file = folder.files.value(file);
+    answer.line = int(folder.lines[place.first].line);
+    answer.to = int(folder.lines[place.last].line);
+    for (int c = 0; c < Columns; ++c) {
+        if (bestBy & (1 << c))
+            answer.columns.append(columnName(c));
+    }
+    // What they are in: the innermost function around them, or else the class.
+    int span = std::numeric_limits<int>::max();
+    for (const Unit &u : folder.units) {
+        const int count = qRound(std::expm1(u.f[0]));
+        if (u.file == file && !u.name.isEmpty() && u.line <= answer.line && answer.line < u.line + count && count < span) {
+            span = count;
+            answer.name = u.name;
+        }
+    }
+    if (answer.name.isEmpty()) {
+        for (const Scope &sc : folder.scopes) {
+            if (sc.file == file && sc.line <= answer.line && answer.line < sc.line + sc.lines && sc.lines < span) {
+                span = sc.lines;
+                answer.name = sc.name;
+                answer.scope = true;
+            }
+        }
+    }
+    return answer;
+}
+
+// ---- names -----------------------------------------------------------------------------
+
+Recall::Known Recall::known(const QString &name) const
+{
+    Known k;
+    if (name.size() < 3)
+        return k;
+    k.keyword = languageWord(name);
+    // a function's name may come with its owner's before it: Kernel::evaluate, board.flip
+    auto named = [&](const QString &full) {
+        if (!full.endsWith(name))
+            return false;
+        const int before = full.size() - name.size() - 1;
+        return before < 0 || full[before] == ':' || full[before] == '.';
+    };
+    const quint64 h = nameHash(name);
+    for (const Folder &folder : m_folders) {
+        for (const Unit &u : folder.units) {
+            if (!u.name.isEmpty() && named(u.name))
+                k.defined.append({folder.path, folder.files.value(u.file), u.name, u.line, false});
+        }
+        for (const Scope &sc : folder.scopes) {
+            if (sc.name == name)
+                k.defined.append({folder.path, folder.files.value(sc.file), sc.name, sc.line, true});
+        }
+        auto it = std::lower_bound(folder.uses.begin(), folder.uses.end(), h, [](const Use &u, quint64 v) { return u.name < v; });
+        for (; it != folder.uses.end() && it->name == h; ++it) {
+            k.lines += int(it->lines);
+            ++k.files;
+            k.most.append({folder.path + "/" + folder.files.value(it->file), int(it->lines)});
+        }
+    }
+    std::stable_sort(k.most.begin(), k.most.end(), [](const QPair<QString, int> &a, const QPair<QString, int> &b) { return a.second > b.second; });
+    return k;
 }
 
 // ---- cells that are a function from a learned folder --------------------------------
@@ -1444,7 +2066,7 @@ Recall::Fetched Recall::fetch(const QString &info, const QString &code, const QS
     Fetched how = Changed;
     if (in.isEmpty()) {
         // by what it looks like: renamed, moved, or the folder is under another name here
-        const Answer a = where(code, langName(info), notFile);
+        const Answer a = asWhole(code, langName(info), notFile);
         if (!a.sure || a.name.isEmpty() || !textOf(a.folder + "/" + a.file, a.name, l.count, code, &text))
             return edited ? EditedHere : known ? Lost : NoFolder;
         in = a.folder;
@@ -1464,7 +2086,7 @@ Recall::Fetched Recall::fetch(const QString &info, const QString &code, const QS
 
 bool Recall::link(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const
 {
-    const Answer a = where(code, langName(info), notFile);
+    const Answer a = asWhole(code, langName(info), notFile);
     if (!a.sure || a.name.isEmpty())
         return false;
     Link l;
