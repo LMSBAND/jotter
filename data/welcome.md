@@ -14,6 +14,7 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 - [ ] **What Is There Twice**: Cell > Seen Before lists the code a learned folder has more than once
 - [ ] **A table of commands**: Insert > Table, Kind: Commands. Type what you call a command in a code cell, Tab, and the command is there
 - [ ] **View > Learned Folders**: the folders Seen Before has learned and their files, down the left side; double-click one to open it
+- [ ] **View > Colours**: the LMS colours around the page, or Black and White, Autumn, Halloween, Winter Solstice, Summer Solstice
 - [ ] **A file an error names** (`plot.py:12:`) opens at that line: Ctrl+click it
 - [ ] **Memes**: Insert > Meme (Ctrl+Alt+M). Popular templates or your own picture, text boxes you drag about, a size for each, cropping
 - [ ] **Pictures**: right-click one for Picture Size, Copy Picture and Save Picture As (JPG or PNG)

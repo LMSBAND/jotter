@@ -291,6 +291,7 @@ void activateX11(WId window)
 
 MainWindow::MainWindow()
 {
+    setScheme(m_settings.value("colours").toString());      // (before anything is drawn in its colours)
     m_editor = new Editor(this);
     buildUi();
     applySettings();
@@ -481,6 +482,7 @@ void MainWindow::buildUi()
             b->setText(text);
         else
             b->setIcon(picture);
+        b->setProperty("iconName", iconName);       // (to be drawn again in another scheme's colour: see setColours)
         b->setToolTip(tip);
         b->setAutoRaise(true);
         connect(b, &QToolButton::clicked, this, slot);
@@ -514,6 +516,7 @@ void MainWindow::buildUi()
     // One helper for every menu entry: text, icon, shortcut, what it does.
     auto add = [this](QMenu *menu, const QString &text, const QString &iconName, const QKeySequence &key, auto slot) {
         QAction *a = menu->addAction(icon(iconName), text);
+        a->setProperty("iconName", iconName);
         if (!key.isEmpty())
             a->setShortcut(key);
         connect(a, &QAction::triggered, this, slot);
@@ -525,6 +528,7 @@ void MainWindow::buildUi()
     add(file, tr("&New Window"), "window-new", QKeySequence::New, [this] { newWindow(); });
     add(file, tr("&Open…"), "document-open", QKeySequence::Open, [this] { openDialog(); });
     m_recent = file->addMenu(icon("document-open-recent"), tr("Open &Recent"));
+    m_recent->menuAction()->setProperty("iconName", "document-open-recent");
     connect(m_recent, &QMenu::aboutToShow, this, &MainWindow::fillRecent);
     add(file, tr("&Import…"), "document-import", QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_O), [this] { importDialog(); });
     QAction *reload = add(file, tr("Re&load from Disk"), "view-refresh", QKeySequence(Qt::Key_F5), [this] { this->reload(); });
@@ -571,6 +575,7 @@ void MainWindow::buildUi()
 
     QMenu *format = menuBar()->addMenu(tr("F&ormat"));
     m_faces = format->addMenu(icon("preferences-desktop-font"), tr("&Font"));
+    m_faces->menuAction()->setProperty("iconName", "preferences-desktop-font");
     auto *faceGroup = new QActionGroup(this);
     for (const Face &face : faces()) {
         QAction *a = add(m_faces, face.name, QString(), QKeySequence(), [this, name = face.name] { pickFace(name); });
@@ -740,6 +745,18 @@ void MainWindow::buildUi()
         applySettings();
     });
     m_spell->setCheckable(true);
+    // The colours around the page: the LMS programs' own, or another scheme.
+    QMenu *colours = view->addMenu(tr("&Colours"));
+    auto *colourGroup = new QActionGroup(this);
+    for (const Scheme &each : schemes()) {
+        const QString name = each.name;
+        QAction *a = colours->addAction(name);
+        a->setObjectName("colours-" + name);
+        a->setCheckable(true);
+        a->setChecked(name == scheme().name);
+        colourGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, name] { setColours(name); });
+    }
     QAction *shortcuts = view->addAction(QString());        // the list down the left side (set up below)
     QAction *libraries = view->addAction(QString());        // ...and the one down the right
     QAction *folders = view->addAction(QString());          // ...and the learned folders, down the left as well
@@ -1095,6 +1112,27 @@ void MainWindow::addFrame()
     m_storyboard->addFrame();
     if (m_editor->boardAtCursor() < 0)
         statusBar()->showMessage(tr("A line of a table cannot have a storyboard frame."), 4000);
+}
+
+// Another scheme of colours around the page: at once, in this window (the
+// others have it when they are next started).
+void MainWindow::setColours(const QString &name)
+{
+    setScheme(name);
+    m_settings.setValue("colours", scheme().name);
+    setStyleSheet(chrome());
+    for (QAction *a : findChildren<QAction *>()) {          // the icons are drawn in the scheme's colour
+        const QString iconName = a->property("iconName").toString();
+        if (!iconName.isEmpty())
+            a->setIcon(icon(iconName));
+    }
+    for (QToolButton *b : findChildren<QToolButton *>()) {
+        const QString iconName = b->property("iconName").toString();
+        if (!iconName.isEmpty() && !b->icon().isNull())
+            b->setIcon(icon(iconName));
+    }
+    updateHideAll();
+    applySettings();        // (the desk the page lies on)
 }
 
 void MainWindow::applySettings()
@@ -1680,7 +1718,7 @@ void MainWindow::showNotice()
     auto *head = new QLabel(tr("THEY ARE TRYING TO\nSTEAL YOUR COMPUTER"));
     head->setObjectName("noticeText");
     head->setAlignment(Qt::AlignCenter);
-    head->setStyleSheet("font-size: 28px; font-weight: bold; color: #FFFF00;");
+    head->setStyleSheet("font-size: 28px; font-weight: bold; color: " + scheme().mark + ";");
     box->addWidget(head);
     auto *text = new QLabel(tr("The algorithms in our favorite software are decades old. "
                                "A mathematical model is a truth about the world, not a copyrightable product. "
@@ -1689,19 +1727,20 @@ void MainWindow::showNotice()
                                "Install Linux. Build your own tools. Believe in yourself."));
     text->setWordWrap(true);
     text->setFixedWidth(520);
-    text->setStyleSheet("color: #C0C0C0; font-size: 15px;");
+    text->setStyleSheet("color: " + scheme().button + "; font-size: 15px;");
     box->addWidget(text, 0, Qt::AlignHCenter);
     dialog->ensurePolished();       // (so that the text is measured in the letters it will be shown in)
     text->ensurePolished();
     text->setFixedHeight(text->heightForWidth(520));
     auto *cta = new QLabel(tr("INSTALL LINUX NOW."));
     cta->setAlignment(Qt::AlignCenter);
-    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: #FF00FF;");
+    // (what is under the mouse elsewhere is the loud colour here, where it is bright enough to be read on the ground)
+    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: " + (qGray(QColor(scheme().hot).rgb()) < 120 ? scheme().accent : scheme().hot) + ";");
     box->addWidget(cta);
     auto *link = new QPushButton("lmsband.github.io/LMS");
     link->setCursor(Qt::PointingHandCursor);
     link->setFocusPolicy(Qt::NoFocus);
-    link->setStyleSheet("background: transparent; color: #00FFFF; border: none; text-decoration: underline;");
+    link->setStyleSheet("background: transparent; color: " + scheme().accent + "; border: none; text-decoration: underline;");
     connect(link, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
     box->addWidget(link, 0, Qt::AlignHCenter);
     auto *close = new QPushButton(tr("Close"));

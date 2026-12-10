@@ -14,6 +14,35 @@
 
 namespace jot {
 
+const QVector<Scheme> &schemes()
+{
+    static const QVector<Scheme> all = {
+        //                    ground     deep       panel      bar        accent     hot        mark       button     well       ink
+        {"LMS",              "#1a1a2e", "#10101c", "#16213e", "#008080", "#00FFFF", "#FF00FF", "#FFFF00", "#C0C0C0", "#000000", "#00FF00"},
+        {"Black and White",  "#000000", "#000000", "#141414", "#303030", "#FFFFFF", "#707070", "#FFFFFF", "#D0D0D0", "#000000", "#FFFFFF"},
+        {"Autumn",           "#24140a", "#170c05", "#331c0d", "#8f3b12", "#f4a836", "#b02a1f", "#ffe0a3", "#dcc9ac", "#140a04", "#f4c063"},
+        {"Halloween",        "#0b0b0b", "#000000", "#170f20", "#4a148c", "#ff7a00", "#7b2cbf", "#a7ff3c", "#c9c9c9", "#000000", "#a7ff3c"},
+        {"Winter Solstice",  "#0b1728", "#060d18", "#11233c", "#24527d", "#bfe6ff", "#5a5fc7", "#ffffff", "#dde8f2", "#050c16", "#8dffcf"},
+        {"Summer Solstice",  "#0b3a53", "#072636", "#0e4a69", "#c85a00", "#ffd23f", "#e23e6b", "#fff3b0", "#ffe7bd", "#062434", "#ffd23f"},
+    };
+    return all;
+}
+
+static int g_scheme = 0;
+
+const Scheme &scheme()
+{
+    return schemes()[g_scheme];
+}
+
+void setScheme(const QString &name)
+{
+    g_scheme = 0;
+    for (int i = 0; i < schemes().size(); ++i)
+        if (schemes()[i].name.compare(name, Qt::CaseInsensitive) == 0)
+            g_scheme = i;
+}
+
 QIcon icon(const QString &name)
 {
     if (name.isEmpty())
@@ -23,7 +52,7 @@ QIcon icon(const QString &name)
         return QIcon::hasThemeIcon(name) ? QIcon::fromTheme(name) : QIcon();
     // Breeze draws its symbols in one colour: make that the colour things are written in around the page.
     QByteArray svg = file.readAll();
-    svg.replace("#232629", "#00FFFF");
+    svg.replace("#232629", scheme().accent.toLatin1());
     QIcon out;
     for (const int size : {22, 44, 88}) {
         QBuffer buffer(&svg);
@@ -41,7 +70,10 @@ QString chrome()
 {
     // (Courier Prime is part of Jotter: the same letters on every machine)
     const QString family = fontOf(faceNamed("Courier Prime"), 10).family();
-    return QStringLiteral(R"(
+    // Written out in the LMS colours; in another scheme each is that scheme's
+    // colour for the same thing. (Black is where something is typed when it is
+    // a background, and the black written on a button otherwise.)
+    QString sheet = QStringLiteral(R"(
 QMainWindow { background: #1a1a2e; }
 QMenuBar { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #008080, stop:1 #16213e); color: #FFFFFF;
            border-bottom: 3px solid #00FFFF; padding: 4px 8px; font-family: "%1"; font-weight: bold; }
@@ -114,6 +146,30 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: #16213e; }
 QToolTip { background: #000000; color: #00FFFF; border: 1px solid #00FFFF; font-family: "%1"; }
 )").arg(family);
+    const Scheme &to = scheme(), &from = schemes().first();
+    if (&to == &from)
+        return sheet;
+    sheet.replace(QLatin1String("background: #000000"), QLatin1String("background: @well"));
+    const QVector<QPair<QString, QString>> colours = {
+        {from.ground, to.ground}, {from.panel, to.panel}, {from.bar, to.bar}, {from.accent, to.accent}, {from.hot, to.hot},
+        {from.mark, to.mark}, {from.button, to.button}, {from.ink, to.ink}, {"@well", to.well},
+    };
+    QString out;
+    out.reserve(sheet.size());
+    for (int i = 0; i < sheet.size();) {            // in one pass: a colour put in is not taken for one to be changed
+        bool put = false;
+        for (const auto &colour : colours) {
+            if (sheet.midRef(i, colour.first.size()).compare(colour.first, Qt::CaseInsensitive) == 0) {
+                out += colour.second;
+                i += colour.first.size();
+                put = true;
+                break;
+            }
+        }
+        if (!put)
+            out += sheet[i++];
+    }
+    return out;
 }
 
 static QString pick(const QStringList &candidates, const QString &fallback)
@@ -236,7 +292,7 @@ Theme::Theme(bool isDark) : dark(isDark)
 
     const QColor highlight = QGuiApplication::palette().color(QPalette::Highlight);
     if (dark) {
-        canvas = "#10101c";     // (the desk the page lies on: the window's own colour, a shade down under dark paper)
+        canvas = scheme().deep;     // (the desk the page lies on: the window's own colour, a shade down under dark paper)
         paper = "#1e1e1e";
         text = "#dcdcdc";
         muted = "#8f959e";
@@ -247,7 +303,7 @@ Theme::Theme(bool isDark) : dark(isDark)
         link = "#8ab4f8";
         accent = highlight.lightness() > 110 ? highlight : QColor("#8ab4f8");
     } else {
-        canvas = "#1a1a2e";
+        canvas = scheme().ground;
         paper = "#ffffff";
         text = "#1f2328";
         muted = "#6b7280";

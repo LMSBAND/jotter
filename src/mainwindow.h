@@ -157,6 +157,7 @@ private:
     QTreeWidget *m_folderTree = nullptr;
     QString m_foldersShown;             // what the tree was made from: it is made again when that is not what is learned now
     void fillFolders();
+    void setColours(const QString &name);
     QTreeWidget *m_libraryList = nullptr;
     QLabel *m_libraryPython = nullptr;
     QLineEdit *m_libraryFind = nullptr;

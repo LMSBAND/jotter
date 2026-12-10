@@ -1599,6 +1599,11 @@ static void test_editor_cells()
         CHECK(list);
         if (auto *view = qobject_cast<QAbstractItemView *>(list))                               // the list says both
             CHECK_EQ(view->model()->index(0, 0).data().toString(), QString::fromUtf8("night wolf  \xE2\x86\x92  cd ~/game && ./play.sh --night3"));
+        if (list) {     // the list is under the line being typed, from the cursor on: not over it
+            const QRect line = QRect(d.ed.viewport()->mapToGlobal(d.ed.cursorRect().topLeft()), d.ed.cursorRect().size());
+            CHECK(list->geometry().top() >= line.bottom());
+            CHECK(qAbs(list->geometry().left() - line.left()) <= 2);
+        }
         d.type("ght w");
         CHECK_EQ(d.ed.completions().join("|"), QString("cd ~/game && ./play.sh --night3"));     // a name of two words
         d.key(Qt::Key_Tab);
@@ -1617,6 +1622,16 @@ static void test_editor_cells()
         CHECK(d.ed.completions().isEmpty());
         d.type("\ncd ~/game && st");
         CHECK(d.ed.completions().contains("cd ~/game && steam/upload.sh | tee log"));           // the command by its own start, as before
+        // a long offer does not take the list across the page
+        d.type("\necho " + QString(180, 'x') + "\nech");
+        CHECK(!d.ed.completions().filter(QRegularExpression("x{180}")).isEmpty());
+        list = QApplication::activePopupWidget();
+        CHECK(list && list->width() <= 640);
+        if (list) {
+            const QRect line = QRect(d.ed.viewport()->mapToGlobal(d.ed.cursorRect().topLeft()), d.ed.cursorRect().size());
+            CHECK(list->geometry().top() >= line.bottom() || list->geometry().bottom() <= line.top());
+        }
+        d.key(Qt::Key_Escape);
         CHECK(d.tidy());
 
         // Insert > Table, as one of commands: its header is there, and the cursor under it
@@ -4658,6 +4673,44 @@ static void test_recall()
             CHECK(top && top->childCount() && top->child(0)->text(0) == first && top->child(0)->isExpanded() == was);
             folders->trigger();
             CHECK(!tree->isVisible());
+        }
+        // View > Colours: another scheme of colours around the page, at once, and kept
+        {
+            const QString lms = w.styleSheet();
+            CHECK(lms.contains("#00FFFF") && lms == chrome());
+            CHECK_EQ(schemes().size(), 6);
+            const QString shots = qEnvironmentVariable("JOTTER_SHOTS");
+            for (const Scheme &each : schemes()) {
+                auto *pick = w.findChild<QAction *>("colours-" + each.name);
+                CHECK(pick != nullptr);
+                if (!pick)
+                    continue;
+                pick->trigger();
+                CHECK(pick->isChecked());
+                CHECK_EQ(scheme().name, each.name);
+                CHECK_EQ(QSettings().value("colours").toString(), each.name);
+                const QString sheet = w.styleSheet();
+                CHECK(!sheet.contains("@well"));
+                CHECK(sheet.contains(each.accent) && sheet.contains(each.ground) && sheet.contains(each.hot));
+                // nothing of the first scheme is left in another, but what that one has too
+                for (const QString &colour : {schemes().first().ground, schemes().first().panel, schemes().first().bar,
+                                              schemes().first().accent, schemes().first().hot, schemes().first().mark, schemes().first().ink}) {
+                    const QStringList has = {each.ground, each.deep, each.panel, each.bar, each.accent, each.hot, each.mark, each.button, each.well, each.ink};
+                    if (!has.contains(colour, Qt::CaseInsensitive))
+                        CHECK(!sheet.contains(colour, Qt::CaseInsensitive));
+                }
+                CHECK_EQ(ed->theme.canvas.name(), QColor(ed->theme.dark ? each.deep : each.ground).name());
+                if (!shots.isEmpty()) {
+                    QTest::qWait(200);
+                    w.grab().save(shots + "/colours-" + QString(each.name).replace(' ', '-') + ".png");
+                }
+            }
+            if (auto *first = w.findChild<QAction *>("colours-LMS"))
+                first->trigger();
+            CHECK_EQ(w.styleSheet(), lms);
+            QSettings().remove("colours");
+            setScheme("no such scheme");                    // (one that is not known: the first)
+            CHECK_EQ(scheme().name, QString("LMS"));
         }
         CHECK_EQ(seen->text(), QString("Seen before: _end_kick in game.gd, line 11"));
         CHECK(seen->toolTip().contains("5 of 5 columns"));

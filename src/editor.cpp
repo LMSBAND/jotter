@@ -1294,8 +1294,13 @@ void Editor::suggest(QKeyEvent *e)
     QAbstractItemView *list = m_completer->popup();
     list->setFont(theme.monoFont(0.9));
     list->setCurrentIndex(QModelIndex());
-    QRect at = cursorRect();
-    at.setWidth(list->sizeHintForColumn(0) + list->verticalScrollBar()->sizeHint().width() + 16);
+    // Under the line that is being typed, from the cursor on: never over it.
+    // (The cursor is placed on the sheet of paper, the list in the editor
+    // around it: see layoutPage.) A long offer is cut short rather than let
+    // the list grow across the page.
+    QRect at = cursorRect().translated(viewport()->pos());
+    at.setWidth(qMin(list->sizeHintForColumn(0) + list->verticalScrollBar()->sizeHint().width() + 16, 640));
+    list->setTextElideMode(Qt::ElideRight);
     m_completer->complete(at);
 }
 

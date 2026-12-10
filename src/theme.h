@@ -14,9 +14,28 @@ namespace jot {
 // the window around the page (else the desktop's, if Jotter has none).
 QIcon icon(const QString &name);
 
-// How everything around the page looks: the colours of the LMS programs, as
-// Bridge Burner has them, in a style sheet for the window. The page is the
-// document's own, and is not in it.
+// The colours of everything around the page. The first scheme is the LMS
+// programs' own, as Bridge Burner has them; the others are for whoever would
+// rather look at something else (View > Colours).
+struct Scheme {
+    QString name;       // in the menu and in the settings
+    QString ground;     // the window, and the desk the page lies on
+    QString deep;       // ...the desk under dark paper
+    QString panel;      // bars, menus, lists
+    QString bar;        // the top of the window, the heads of lists (white is written on it)
+    QString accent;     // what is written and drawn on the ground: text, icons, frames
+    QString hot;        // what is under the mouse, or picked (white is written on it)
+    QString mark;       // what stands out: the head of a list, Seen Before
+    QString button;     // buttons, and the quiet text at the foot (black is written on it)
+    QString well;       // where something is typed
+    QString ink;        // ...and what is typed there
+};
+const QVector<Scheme> &schemes();
+const Scheme &scheme();                     // the one in force
+void setScheme(const QString &name);        // (one that is not known: the first)
+
+// How everything around the page looks, in the scheme in force: a style sheet
+// for the window. The page is the document's own, and is not in it.
 QString chrome();
 
 constexpr int PageWidth = 860;      // logical px of "paper"
