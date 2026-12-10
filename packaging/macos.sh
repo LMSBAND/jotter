@@ -7,6 +7,13 @@
 # runs this on GitHub. Qt and the libraries are Homebrew's, which are built for
 # the macOS they are installed on: the app runs on that macOS and newer ones.
 #
+# On an Intel Mac it builds dist/Jotter-x86_64.dmg instead, for older Macs:
+# Homebrew's libraries would tie it to the macOS it is built on, so Qt is the
+# Qt Company's own 5.15.2 (which runs from macOS 10.13 on), the spelling
+# library is built here, and everything is built for JOTTER_MACOS_MIN (10.13
+# if it is not said). The R inside is CRAN's, which wants macOS 11: on an
+# older one Jotter runs, and R cells do not.
+#
 # Signing. With MACOS_SIGN_IDENTITY set (the name of a "Developer ID
 # Application" certificate in a keychain that is open), the app and the disk
 # image are signed with it, with the hardened runtime; with APPLE_API_KEY_PATH,
@@ -27,8 +34,29 @@ KF5=v5.116.0
 mkdir -p "$WORK" dist
 
 export HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
-brew install qt@5 hunspell pkgconf cmake
-QT=$(brew --prefix qt@5)
+if [ "$ARCH" = x86_64 ]; then
+    OLD=1
+    export MACOSX_DEPLOYMENT_TARGET=${JOTTER_MACOS_MIN:-10.13}     # (every compiler and CMake go by this)
+    brew install pkgconf cmake
+    QT=$WORK/qt/5.15.2/clang_64
+    if [ ! -x "$QT/bin/macdeployqt" ]; then
+        python3 -m venv "$WORK/aqt"
+        "$WORK/aqt/bin/pip" install --quiet aqtinstall
+        "$WORK/aqt/bin/aqt" install-qt mac desktop 5.15.2 clang_64 -O "$WORK/qt"
+    fi
+    # Hunspell, as a library inside the program.
+    if [ ! -f "$DEPS/lib/pkgconfig/hunspell.pc" ]; then
+        rm -rf "$WORK/hunspell-src" && mkdir -p "$WORK/hunspell-src"
+        curl -fsSL https://github.com/hunspell/hunspell/releases/download/v1.7.2/hunspell-1.7.2.tar.gz \
+            | tar -xz -C "$WORK/hunspell-src" --strip-components 1
+        (cd "$WORK/hunspell-src" && ./configure --quiet --prefix="$DEPS" --disable-shared --enable-static --disable-nls \
+            && make -s -j"$JOBS" && make -s install)
+    fi
+else
+    OLD=
+    brew install qt@5 hunspell pkgconf cmake
+    QT=$(brew --prefix qt@5)
+fi
 
 # MD4C as Jotter ships it everywhere (newer ones read "$" differently), built
 # into the program.
@@ -70,7 +98,14 @@ if [ ! -x "$WORK/python/bin/python3" ]; then
     test -n "$url"
     curl -fsSL -o "$WORK/python.tar.gz" "$url"
     rm -rf "$WORK/python" && tar -xzf "$WORK/python.tar.gz" -C "$WORK" && rm "$WORK/python.tar.gz"
-    "$WORK/python/bin/python3" -m pip install --no-cache-dir --only-binary=:all: numpy matplotlib
+    if [ -n "$OLD" ]; then
+        # (pip would take what suits this machine's macOS: it is told which one they are for)
+        "$WORK/python/bin/python3" -m pip install --no-cache-dir --only-binary=:all: \
+            --platform "macosx_$(echo "$MACOSX_DEPLOYMENT_TARGET" | tr . _)_x86_64" \
+            --target "$WORK/python/lib/python3.12/site-packages" numpy matplotlib
+    else
+        "$WORK/python/bin/python3" -m pip install --no-cache-dir --only-binary=:all: numpy matplotlib
+    fi
     (cd "$WORK/python" \
         && rm -rf lib/python3.12/test lib/python3.12/idlelib lib/python3.12/tkinter lib/python3.12/turtledemo \
                   lib/python3.12/ensurepip lib/python3.12/lib2to3 lib/tcl* lib/tk* lib/itcl* lib/thread* \
@@ -87,7 +122,9 @@ fi
 # Rscript goes by RHOME, which Jotter sets: rEnvironment in kernel.cpp.)
 if [ ! -x "$WORK/R/bin/Rscript" ]; then
     pkg=$(curl -fsSL https://cloud.r-project.org/bin/macosx/ | grep -o "href=\"[^\"]*$ARCH[^\"]*\.pkg\"" | head -1 | sed 's/^href="//; s/"$//')
-    test -n "$pkg"
+    test -n "$pkg" || echo "CRAN has no R for $ARCH: the app is built without one."
+fi
+if [ ! -x "$WORK/R/bin/Rscript" ] && [ -n "$pkg" ]; then
     curl -fsSL -o "$WORK/R.pkg" "https://cloud.r-project.org/bin/macosx/$pkg"
     rm -rf "$WORK/Rpkg" "$WORK/R"
     pkgutil --expand-full "$WORK/R.pkg" "$WORK/Rpkg"
@@ -116,12 +153,12 @@ fi
 rm -rf "$APP"
 mkdir -p "$C/MacOS" "$C/Resources" "$C/share/hunspell"
 VERSION=$(sed -n 's/^project(jotter VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@MACOS@/$(sw_vers -productVersion | cut -d. -f1).0/" \
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@MACOS@/${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1).0}/" \
     packaging/macos/Info.plist > "$C/Info.plist"
 cp packaging/macos/Jotter.icns "$C/Resources/"
 cp "$WORK/build/jotter" "$C/MacOS/"
 cp -a "$WORK/python" "$C/python"
-cp -a "$WORK/R" "$C/R"
+[ ! -d "$WORK/R" ] || cp -a "$WORK/R" "$C/R"
 cp "$WORK/hunspell/en_US.aff" "$WORK/hunspell/en_US.dic" "$C/share/hunspell/"
 
 # Jotter's licence, and those of what it is shipped with.
@@ -189,6 +226,18 @@ if [ -n "$left" ]; then
     echo "$left"
     exit 1
 fi
+
+# The oldest macOS each part of the app says it runs on (the highest of what
+# its programs and libraries say), so that what was built can be seen to be
+# for the Macs it is meant for.
+echo "Oldest macOS, by part of the app:"
+for part in MacOS Frameworks PlugIns python R; do
+    [ -d "$C/$part" ] || continue
+    find "$C/$part" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) | while read -r f; do
+        file -b "$f" | grep -q Mach-O || continue
+        otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/ { getline; getline; print $2 } /LC_BUILD_VERSION/ { getline; getline; getline; print $2 }'
+    done | sort -t. -k1,1n -k2,2n | tail -1 | sed "s|^|  $part: |"
+done
 
 if [ -n "$MACOS_SIGN_IDENTITY" ]; then
     # Python and R load libraries that are not Apple's or this developer's (what
