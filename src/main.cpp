@@ -1,12 +1,16 @@
 // Jotter: a word processor with runnable code cells.
 //   jotter [file.md]
 #include "askpass.h"
+#include "editor.h"
+#include "exporter.h"
 #include "kernel.h"
 #include "mainwindow.h"
 #include "recall.h"
 
 #include <QApplication>
 #include <QFile>
+#include <QFileInfo>
+#include <QLocale>
 #include <QSettings>
 #include <QIcon>
 #include <cstdio>
@@ -54,8 +58,39 @@ int main(int argc, char **argv)
                         "           where code was seen before in the folders Jotter has learned:\n"
                         "           the functions of a file, some lines of it, text on standard input;\n"
                         "           or where a name is a function's or a class's and how much it is used.\n"
-                        "           Alone: the folders.\n");
+                        "           Alone: the folders.\n"
+                        "       jotter --pdf file.md out.pdf [a4|letter]\n"
+                        "           the document printed to a PDF, as Export as PDF does, with no window.\n");
             return 0;
+        }
+        if (!std::strcmp(argv[i], "--pdf")) {
+            if (i + 2 >= argc) {
+                std::fprintf(stderr, "usage: jotter --pdf file.md out.pdf [a4|letter]\n");
+                return 2;
+            }
+            if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+                qputenv("QT_QPA_PLATFORM", "offscreen");        // nothing to show
+            QApplication app(argc, argv);
+            QCoreApplication::setOrganizationName("jotter");
+            QCoreApplication::setApplicationName("jotter");
+            const QString in = QString::fromLocal8Bit(argv[i + 1]), out = QString::fromLocal8Bit(argv[i + 2]);
+            QString paper = i + 3 < argc ? QString::fromLocal8Bit(argv[i + 3]).toLower() : QString();
+            if (paper != "a4" && paper != "letter")
+                paper = QLocale().measurementSystem() == QLocale::MetricSystem ? "a4" : "letter";
+            QFile file(in);
+            if (!file.open(QIODevice::ReadOnly)) {
+                std::fprintf(stderr, "jotter: could not read %s\n", argv[i + 1]);
+                return 1;
+            }
+            if (!jot::canExportPdf()) {
+                std::fprintf(stderr, "jotter: nothing here prints PDFs (jotter-pdf, or a Chromium-family browser)\n");
+                return 1;
+            }
+            jot::Editor editor;
+            editor.loadMarkdown(QString::fromUtf8(file.readAll()), QFileInfo(in).absoluteFilePath());
+            jot::exportPdf(editor.document(), editor.store(), QFileInfo(in).completeBaseName(), QFileInfo(out).absoluteFilePath(),
+                           paper, &app, [](bool ok) { QCoreApplication::exit(ok ? 0 : 1); });
+            return app.exec();
         }
         if (!std::strcmp(argv[i], "--seen")) {
             QCoreApplication app(argc, argv);
