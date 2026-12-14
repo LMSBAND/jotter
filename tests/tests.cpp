@@ -1947,9 +1947,9 @@ static void test_words()
     for (const auto &g : love.perfect)
         above = above || (g.first == 2 && g.second.contains("above"));
     CHECK(above);
-    CHECK(love.near.contains("stuff") && !love.near.contains("dove") && !love.near.contains("cat"));
+    CHECK(love.slant.contains("stuff") && !love.slant.contains("dove") && !love.slant.contains("cat"));
     const Words::Rhymes time = Words::rhymes("Time");
-    CHECK(time.near.contains("line"));
+    CHECK(time.slant.contains("line"));
     // a keep that says no leaves a word out
     for (const auto &g : Words::rhymes("love", [](const QString &w) { return w != "glove"; }).perfect)
         CHECK(!g.second.contains("glove"));

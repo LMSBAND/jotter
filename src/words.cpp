@@ -113,7 +113,7 @@ const Glossary &glossary()
 
 bool vowel(const QByteArray &phone) { return !phone.isEmpty() && QByteArray("AEIOU").contains(phone[0]); }
 
-// What a consonant is near enough to, for a near rhyme: "time" and "line" both end in a nasal,
+// What a consonant is slant enough to, for a slant rhyme: "time" and "line" both end in a nasal,
 // "love" and "stuff" in a buzz or a hiss.
 char kind(const QByteArray &p)
 {
@@ -124,8 +124,8 @@ char kind(const QByteArray &p)
     return kinds.value(p, '?');
 }
 
-// "love" (L AH1 V) rhymes from its stressed vowel on: "AH V"; near it, "AH f" (a buzz or hiss).
-void keys(const QByteArray &phones, QByteArray *perfect, QByteArray *near, int *count)
+// "love" (L AH1 V) rhymes from its stressed vowel on: "AH V"; slant it, "AH f" (a buzz or hiss).
+void keys(const QByteArray &phones, QByteArray *perfect, QByteArray *slant, int *count)
 {
     const QList<QByteArray> p = phones.split(' ');
     int from = -1, secondary = -1, last = -1;
@@ -143,7 +143,7 @@ void keys(const QByteArray &phones, QByteArray *perfect, QByteArray *near, int *
     if (from < 0)
         from = secondary >= 0 ? secondary : last;
     perfect->clear();
-    near->clear();
+    slant->clear();
     if (from < 0)
         return;
     for (int i = from; i < p.size(); ++i) {
@@ -152,16 +152,16 @@ void keys(const QByteArray &phones, QByteArray *perfect, QByteArray *near, int *
             plain.chop(1);
         *perfect += plain + ' ';
         if (vowel(plain))
-            *near += plain + ' ';
-        else if (near->isEmpty() || near->back() != kind(plain))   // "st" and "s" end alike
-            *near += kind(plain);
+            *slant += plain + ' ';
+        else if (slant->isEmpty() || slant->back() != kind(plain))   // "st" and "s" end alike
+            *slant += kind(plain);
     }
 }
 
 struct Rhymer {
     QByteArray text;            // "word PHONES", a line each way a word is said
-    struct Entry { int line, syllables; uint perfect, near; };
-    QVector<Entry> byWord, byPerfect, byNear;     // the same lines, sorted three ways
+    struct Entry { int line, syllables; uint perfect, slant; };
+    QVector<Entry> byWord, byPerfect, bySlant;     // the same lines, sorted three ways
     QByteArray word(const Entry &e) const
     {
         return QByteArray::fromRawData(text.constData() + e.line, text.indexOf(' ', e.line) - e.line);
@@ -179,7 +179,7 @@ const Rhymer &rhymer()
     static std::once_flag once;
     std::call_once(once, [] {
         r.text = load("rhymes.txt");
-        QByteArray perfect, near;
+        QByteArray perfect, slant;
         int count = 0;
         for (int from = 0; from < r.text.size();) {
             int end = r.text.indexOf('\n', from);
@@ -187,19 +187,19 @@ const Rhymer &rhymer()
                 end = r.text.size();
             const int space = r.text.indexOf(' ', from);
             if (space > from && space < end) {
-                keys(r.text.mid(space + 1, end - space - 1), &perfect, &near, &count);
+                keys(r.text.mid(space + 1, end - space - 1), &perfect, &slant, &count);
                 if (!perfect.isEmpty())
-                    r.byWord.append({from, count, qHash(perfect), qHash(near)});
+                    r.byWord.append({from, count, qHash(perfect), qHash(slant)});
             }
             from = end + 1;
         }
         r.byWord.squeeze();
-        r.byPerfect = r.byNear = r.byWord;
+        r.byPerfect = r.bySlant = r.byWord;
         std::stable_sort(r.byWord.begin(), r.byWord.end(), [](const Rhymer::Entry &a, const Rhymer::Entry &b) {
             return r.word(a) < r.word(b);
         });
         std::sort(r.byPerfect.begin(), r.byPerfect.end(), [](const Rhymer::Entry &a, const Rhymer::Entry &b) { return a.perfect < b.perfect; });
-        std::sort(r.byNear.begin(), r.byNear.end(), [](const Rhymer::Entry &a, const Rhymer::Entry &b) { return a.near < b.near; });
+        std::sort(r.bySlant.begin(), r.bySlant.end(), [](const Rhymer::Entry &a, const Rhymer::Entry &b) { return a.slant < b.slant; });
     });
     return r;
 }
@@ -216,7 +216,7 @@ QVector<Rhymer::Entry> sayings(const QByteArray &word)
     return out;
 }
 
-// The lines whose key (perfect or near) is this one.
+// The lines whose key (perfect or slant) is this one.
 template <typename Key>
 QVector<Rhymer::Entry> sharing(const QVector<Rhymer::Entry> &sorted, uint hash, Key key)
 {
@@ -315,7 +315,7 @@ Rhymes rhymes(const QString &word, const std::function<bool(const QString &)> &k
             if (!keep || keep(s))
                 perfect[e.syllables] << s;
         }
-        for (const Rhymer::Entry &e : sharing(r.byNear, said.near, [](const Rhymer::Entry &x) { return x.near; })) {
+        for (const Rhymer::Entry &e : sharing(r.bySlant, said.slant, [](const Rhymer::Entry &x) { return x.slant; })) {
             keys(r.phones(e), &hk, &hn, &count);
             if (hn == nk)
                 nearby << qMakePair(QByteArray(r.word(e)), e.syllables);
@@ -332,9 +332,9 @@ Rhymes rhymes(const QString &word, const std::function<bool(const QString &)> &k
         seen.insert(hit.first);
         const QString s = QString::fromUtf8(hit.first);
         if (!keep || keep(s))
-            out.near << s;
+            out.slant << s;
     }
-    std::sort(out.near.begin(), out.near.end(), [](const QString &a, const QString &b) {
+    std::sort(out.slant.begin(), out.slant.end(), [](const QString &a, const QString &b) {
         return a.size() != b.size() ? a.size() < b.size() : a < b;     // short and plain first
     });
     return out;

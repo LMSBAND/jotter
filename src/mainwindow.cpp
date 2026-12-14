@@ -1565,12 +1565,12 @@ void MainWindow::lookUp(const QString &word)
     }
     Renderer *r = m_editor->renderer();
     const Words::Rhymes rhymes = Words::rhymes(word, [r](const QString &w) { return !r->misspelled(w); });
-    QTreeWidgetItem *rhy = group(nullptr, rhymes.perfect.isEmpty() && rhymes.near.isEmpty()
+    QTreeWidgetItem *rhy = group(nullptr, rhymes.perfect.isEmpty() && rhymes.slant.isEmpty()
                                      ? tr("No rhymes for \"%1\"").arg(word) : tr("Rhymes for \"%1\"").arg(word), true);
     for (const auto &g : rhymes.perfect)
         words(group(rhy, g.first == 1 ? tr("1 syllable") : tr("%1 syllables").arg(g.first), false), g.second);
-    if (!rhymes.near.isEmpty())
-        words(group(rhy, tr("Near rhymes"), false), rhymes.near.mid(0, 150));
+    if (!rhymes.slant.isEmpty())
+        words(group(rhy, tr("Near rhymes"), false), rhymes.slant.mid(0, 150));
     syn->setExpanded(true);
     for (int i = 0; i < syn->childCount() && i < 3; ++i)
         syn->child(i)->setExpanded(true);

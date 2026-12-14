@@ -2215,9 +2215,9 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
             for (const QString &w : group.second.mid(0, 10))
                 put(rhy, w);
         }
-        if (!r.near.isEmpty()) {
+        if (!r.slant.isEmpty()) {
             rhy->addSection(tr("Near"));
-            for (const QString &w : r.near.mid(0, 10))
+            for (const QString &w : r.slant.mid(0, 10))
                 put(rhy, w);
         }
         rhy->setEnabled(!rhy->isEmpty());

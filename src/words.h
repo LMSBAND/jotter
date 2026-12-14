@@ -23,7 +23,7 @@ struct Meaning {
 
 struct Rhymes {
     QVector<QPair<int, QStringList>> perfect;   // by syllables: (1, {"dove", "glove"}), (2, {"above"})...
-    QStringList near;                           // the same vowels and much the same ending: "stuff", "does"
+    QStringList slant;                           // the same vowels and much the same ending: "stuff", "does"
 };
 
 QVector<Sense> senses(const QString &word);
