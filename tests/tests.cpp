@@ -2744,6 +2744,16 @@ static void test_dialogs()
     int missing = 0;
 #ifdef Q_OS_WIN
     const QString shell = "powershell";     // the shell the language menu offers
+        // a release that went out before its Mac build carries the one before's, and says so: that is what a Mac is offered
+        {
+            QJsonObject labels, info;
+            info.insert("version", "0.10.1");
+            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.1"));
+            labels.insert("Jotter-arm64.dmg", "Jotter 0.10.0 for Mac");
+            info.insert("labels", labels);
+            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.0"));
+            CHECK_EQ(MainWindow::versionOffered(info, false), QString("0.10.1"));
+        }
 #else
     const QString shell = "bash";
 #endif
@@ -4808,6 +4818,20 @@ static void test_recall()
             QDir().mkpath(QFileInfo(place.path() + "/" + name).absolutePath());
             QFile f(place.path() + "/" + name);
             CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        // the program's icon is the LMS shakebot: red, on black
+        {
+            const QImage bot = QIcon(":/jotter.svg").pixmap(128, 128).toImage();
+            CHECK(!bot.isNull());
+            int red = 0, black = 0;
+            for (int y = 0; y < bot.height(); ++y)
+                for (int x = 0; x < bot.width(); ++x) {
+                    const QColor c = bot.pixelColor(x, y);
+                    red += c.alpha() > 200 && c.red() > 200 && c.green() < 60 && c.blue() < 60;
+                    black += c.alpha() > 200 && c.lightness() < 20;
+                }
+            CHECK(red > bot.width() * bot.height() / 20);
+            CHECK(black > bot.width() * bot.height() / 3);
+        }
             f.write(text.toUtf8());
         };
         put("skatepark/skate/game.gd", skate);

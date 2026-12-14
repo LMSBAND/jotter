@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Jotter's updater: asks where the newest release is and fetches a file from it.
 
-  update_worker.py latest           prints {"version": "0.2.0", "page": url, "files": {name: url}}
+  update_worker.py latest           prints {"version": "0.2.0", "page": url, "files": {name: url}, "labels": {name: label}}
   update_worker.py fetch URL FILE   downloads URL into FILE, printing percentages as it goes
 
 Standard library only. On failure: the reason on stderr and a non-zero exit.
@@ -27,6 +27,8 @@ def latest():
         "version": str(release.get("tag_name", "")).lstrip("v"),
         "page": release.get("html_url", ""),
         "files": {a["name"]: a["browser_download_url"] for a in release.get("assets", [])},
+        # (what a file is shown as, where that is not its name: "Jotter 0.9.0 for Mac")
+        "labels": {a["name"]: a["label"] for a in release.get("assets", []) if a.get("label")},
     }))
 
 

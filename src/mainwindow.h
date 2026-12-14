@@ -44,6 +44,11 @@ public:
     void restoreLeftover(const QString &file);  // one of them, in this window (jotter --restore file)
     static bool elsewhere(const QString &path, bool show = true);   // another window has this file (and comes forward)
     void learnFolder(const QString &folder);    // Cell > Seen Before > Learn a Folder, once it is known which (see recall.h)
+    // The version a release has for this kind of machine. A release that
+    // went out before its Mac build was made carries the one before's, and
+    // says so in what that file is shown as ("Jotter 0.9.0 for Mac"): on a
+    // Mac that is the version there is.
+    static QString versionOffered(const QJsonObject &release, bool mac);
     void linkCell();                    // the cursor's cell becomes the function it was seen as: it follows the file from now on
     void unlinkCell();
     int relink(bool asked);             // linked cells take their files' text again; asked: say what came of it. How many changed

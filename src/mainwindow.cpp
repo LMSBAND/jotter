@@ -2752,7 +2752,11 @@ void MainWindow::checkForUpdates()
         return;
     }
     const QJsonObject info = QJsonDocument::fromJson(out).object();
-    const QString version = info.value("version").toString();
+#ifdef Q_OS_MAC
+    const QString version = versionOffered(info, true);
+#else
+    const QString version = versionOffered(info, false);
+#endif
     if (QVersionNumber::fromString(version) <= QVersionNumber::fromString(mine)) {
         QMessageBox::information(this, tr("Jotter"), tr("Jotter %1 is the newest there is.").arg(mine));
         return;
@@ -2918,6 +2922,17 @@ void MainWindow::editEnvironment()
                           "question a command stops at (on Windows, also sudo -S on another machine over ssh).\n"
                           "With it on, a command that waits for input waits until it gets it, or until Stop."));
     layout->addWidget(prompt);
+QString MainWindow::versionOffered(const QJsonObject &release, bool mac)
+{
+    if (mac) {
+        static const QRegularExpression carried(QStringLiteral("^Jotter ([0-9][0-9.]*) for Mac"));
+        const QRegularExpressionMatch m = carried.match(release.value("labels").toObject().value("Jotter-arm64.dmg").toString());
+        if (m.hasMatch())
+            return m.captured(1);
+    }
+    return release.value("version").toString();
+}
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QString password = m_envPassword;       // as the dialog leaves it
     QPushButton *lock = buttons->addButton(QString(), QDialogButtonBox::ActionRole);
