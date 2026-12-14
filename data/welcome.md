@@ -1,6 +1,6 @@
 # Welcome to Jotter
 
-This page opens by itself the first time a new version of Jotter starts. It is a tour and a checklist at once: every section has something to try, and a box to tick when it works. It comes back any time from **Help > Welcome Tour**.
+This page opens by itself the first time a new version of Jotter starts. It is a tour and a test sheet at once: five parts (**coding and data**, **text editing**, **script writing**, **pictures**, and **how saves work**), each with things to try and a box to tick when they work. It comes back any time from **Help > Welcome Tour**.
 
 It is an ordinary Markdown file and a copy of your own, so type in it, run it, break it. Nothing here touches your other documents.
 
@@ -8,62 +8,20 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 
 ## What is new
 
-- [ ] **Ask Claude in a cell**: Insert > Claude Cell (Ctrl+Alt+A). Type, Ctrl+Enter: what you typed goes to Claude Code and the conversation builds up under the cell, in this document's folder
-- [ ] **Seen Before knows lines**: a piece of a function, or what stands between functions, is found in a learned folder as readily as a whole function
-- [ ] **Names**: with the cursor on a name in a cell, the foot of the window says whose it is and how much it is used; a click opens the file there
-- [ ] **What Is There Twice**: Cell > Seen Before lists the code a learned folder has more than once
-- [ ] **A table of commands**: Insert > Table, Kind: Commands. Type what you call a command in a code cell, Tab, and the command is there
-- [ ] **View > Learned Folders**: the folders Seen Before has learned and their files, down the left side; double-click one to open it
+- [ ] **Thesaurus, definitions and rhymes**: right-click a word (or select one and right-click) for Definitions, Synonyms and Rhymes; **View > Thesaurus & Rhymes** (Shift+F7) keeps them down the right side, following the word at the cursor
+- [ ] **A PDF from the command line**: `jotter --pdf notes.md notes.pdf` makes the same PDF that File > Export as PDF does, with no window
 - [ ] **View > Colours**: the LMS colours around the page, or Black and White, Autumn, Halloween, Winter Solstice, Summer Solstice
-- [ ] **A file an error names** (`plot.py:12:`) opens at that line: Ctrl+click it
-- [ ] **Memes**: Insert > Meme (Ctrl+Alt+M). Popular templates or your own picture, text boxes you drag about, a size for each, cropping
-- [ ] **Pictures**: right-click one for Picture Size, Copy Picture and Save Picture As (JPG or PNG)
-- [ ] **Output stays put**: Backspace stops at a cell's output instead of eating it
-- [ ] **Stop means stop**: Ctrl+. ends everything a cell started, not just the cell
-- [ ] **Type into a running cell**: its output works like a terminal, for `input()`, `ssh -t`, prompts of every kind
-- [ ] **Questions and passwords** a cell asks (ssh, git, sudo, `read -p`) come up in a window
-- [ ] **Live values**: `` `=total` `` in a sentence shows what `total` is, and changes when the analysis does
-- [ ] **A graph, again, anywhere**: `` `=fig` `` shows a figure the analysis made, and redraws it when the cell runs again
-- [ ] **Colour, highlight and centring**: Format > Text Colour, Highlight, and Align (Ctrl+Shift+L, E, R, J)
-- [ ] **Cells move**: Alt+Up and Alt+Down, or drag one by its language tag; Ctrl+Shift+D duplicates one
-- [ ] **Environment variables** are offered as you type, written the way the cell's language reads them
-- [ ] **Updates** are checked against the release's checksums before they install
+- [ ] **The shakebot**: Jotter wears the LMS shakebot now, as the other LMS programs do
 
-The sections below try each one.
+The rest of the page tries everything else.
 
-## Writing
+---
 
-Type the way you would in Markdown and the page formats itself as you go.
+# Part 1: Coding and data
 
-| Type this | And you get |
-| --- | --- |
-| `# ` at the start of a line | a heading (`## ` and `### ` for smaller ones) |
-| `- ` or `1. ` | a bulleted or numbered list |
-| `[] ` | a checkbox |
-| `> ` | a quote |
-| `**bold**`, `*italic*`, `~~struck~~` | **bold**, *italic*, ~~struck~~ |
-| `` `code` `` | `code` |
-| `$x^2$` | $x^2$ |
-| ```` ```python ```` then Enter | a code cell |
+## A cell, and running it
 
-- [ ] Make a heading on the empty line below
-
-- [ ] Make a list, push an item in with Tab and out with Shift+Tab
-
-Formulas are typeset when you close the dollar signs: $e^{i\pi} + 1 = 0$. Ctrl+M opens a box for longer ones, and double-clicking one changes it.
-
-- [ ] Double-click the formula above
-
-Colour, highlighting and alignment are on the Format menu and the toolbar, no HTML to remember:
-
-- [ ] Select a few words and give them a <span style="color:#1f5fbf">colour</span>, then a <span style="background-color:#fff3a3">highlight</span>
-- [ ] Centre a line with **Ctrl+Shift+E** (Ctrl+Shift+L puts it back, R is right, J is justified)
-
-They are saved as the HTML other Markdown readers know: `<span style="color:...">` and `<div align="center">` (GitHub keeps the centring, though not the colours).
-
-## Running code
-
-Put the cursor in the cell and press **Ctrl+Enter**, or click its triangle.
+Type ```` ```python ```` and press Enter to start a cell (or **Ctrl+Alt+C**). Put the cursor in one and press **Ctrl+Enter**, or click its triangle.
 
 ```python
 import math
@@ -74,15 +32,34 @@ print(f"A circle of radius {radius} has an area of {math.pi * radius**2:.2f}")
 
 - [ ] Run it
 
-Python cells share one session, top to bottom, so `radius` is still there below. The value of a cell's last line is shown without a `print`.
+Python cells share one session per document, top to bottom, like a notebook, so `radius` is still there below. The value of a cell's last line is shown without a `print`.
 
 ```python
 round(2 * math.pi * radius, 3)
 ```
 
-- [ ] Run it, then **Ctrl+Shift+Enter** to run every cell on the page at once
+- [ ] Run it
+- [ ] **Shift+Enter** runs a cell and moves on to the next one
+- [ ] **Ctrl+Shift+Enter** runs every cell on the page, top to bottom
+- [ ] **Restart Python** (Cell menu) forgets every name; run the cell above again and it says `radius` is not defined, until the first cell runs again
 
-A plot is a cell too. Ctrl+Alt+P drops in one to start from.
+## When a cell fails
+
+An error is shown under the cell in red, as the language said it.
+
+```python
+numbers = [1, 2, 3]
+numbers[10]
+```
+
+- [ ] Run it: an `IndexError`, in red
+- [ ] Fix it to `numbers[2]` and run it again: the error goes, the answer takes its place
+
+A file and line in an error (`plot.py:12:`) is a link: **Ctrl+click** opens the file in Jotter at that line.
+
+## Plots
+
+A plot is a cell too. **Ctrl+Alt+P** drops in one to start from.
 
 ```python
 import matplotlib.pyplot as plt
@@ -93,49 +70,31 @@ plt.title("sin(x) / x")
 ```
 
 - [ ] Run it, then drag the picture's corner to resize it
+- [ ] Right-click the picture: Picture Size, Copy Picture, Save Picture As
 
-Cells move without cutting and pasting:
+```python
+import numpy as np
 
-- [ ] Put the cursor in the cell above and press **Alt+Up**, then **Alt+Down** to put it back
-- [ ] Drag a cell by its language tag (the word `python` at its top right) to somewhere else, and Ctrl+Z
+t = np.linspace(0, 2 * np.pi, 400)
+fig, ax = plt.subplots(figsize=(4, 4))
+ax.plot(np.sin(3 * t), np.sin(4 * t), lw=2)
+ax.set_aspect("equal")
+ax.set_title("Lissajous, 3:4")
+```
+
+- [ ] Run it: numpy and matplotlib are there even on a computer that has no Python of its own
+
+## Moving cells about
+
+- [ ] Put the cursor in a cell and press **Alt+Up**, then **Alt+Down** to put it back
+- [ ] Drag a cell by its language tag (the word `python` at its top right) somewhere else, then Ctrl+Z
 - [ ] **Ctrl+Shift+D** duplicates a cell, output and all
-
-## Live values in the text
-
-A result can sit in a sentence and keep up with the analysis. Run this cell:
-
-```python
-birds = [12, 7, 31, 4, 19]
-total = sum(birds)
-```
-
-On the empty line below, type exactly `` We counted `=total` birds. `` (the closing backtick turns `=total` into the number):
-
-- [ ] The number appeared once the cell had run
-
-Now change `4` to `400` in the cell and run it again. The sentence changes with it.
-
-- [ ] The sentence kept up
-
-A graph can be shown again further on, the same way. Give the figure a name in a cell:
-
-```python
-import matplotlib.pyplot as plt
-
-bars = plt.figure(figsize=(5, 2.5))
-plt.bar(range(len(birds)), birds)
-plt.title("birds a day")
-```
-
-Then, on a line of its own, type `` `=bars` ``:
-
-- [ ] The graph appeared there too, and when `birds` changes and the cells run again, both copies redraw
-
-`` `=f"{total / len(birds):.1f}"` `` formats a value, and Insert > Live Value makes one from a box. Double-click one to change it, hover for what it is of. One that cannot be worked out yet keeps what it said, on red. In the saved file it is `<span data-expr="total">473</span>`, so other Markdown readers show the number.
+- [ ] Click a cell's **x** to delete it and what it printed; Ctrl+Z brings both back
+- [ ] **Alt+Enter** inside a cell starts a paragraph of text below it
 
 ## Output stays put
 
-Run this cell, then put the cursor at the end of the line *below its output* and hold **Backspace**. It deletes your line and stops at the output instead of eating it.
+What a cell printed changes when it runs again, not by typing. Run this cell, then put the cursor at the end of the line *below its output* and hold **Backspace**.
 
 ```python
 print("this is output")
@@ -144,8 +103,20 @@ print("hold Backspace below me")
 
 Delete this line with Backspace held down
 
-- [ ] Backspace stopped at the output
-- [ ] Typing inside the output does nothing either (rerun the cell to change it)
+- [ ] Backspace stopped at the output instead of eating it
+- [ ] Typing inside the output does nothing either
+- [ ] Right-click the cell: **Clear Output**; and Cell > **Clear All Outputs** clears every one
+
+## Reverse Log
+
+A long log says how it went at the bottom. Right-click this cell's output and choose **Reverse Log**: the last line comes first. Ask again to put it back.
+
+```bash
+for step in fetch unpack configure compile link test package; do echo "$step... ok"; done
+echo "BUILD FAILED: package step could not find dist/"
+```
+
+- [ ] The failure is on top after Reverse Log
 
 ## Stop means stop
 
@@ -178,14 +149,44 @@ if ps -W >/dev/null 2>&1; then n=$(ps -W | grep -c "[s]leep"); else n=$(pgrep -f
 
 ## Other languages
 
-Click the language tag on a cell to change it. Jotter runs whatever the computer already has: bash, JavaScript, C, C++, Rust, Go, Ruby, Lua, R, PowerShell, cmd and more. Where one is missing, that kind of cell says so and everything else carries on.
+Click the language tag on a cell to change it. Jotter runs whatever the computer already has: bash, JavaScript, C, C++, Rust, Go, Ruby, Lua, R, PowerShell, cmd, Graphviz and more. Where one is missing, that kind of cell says so and everything else carries on.
 
 ```bash
 for n in 3 2 1; do echo "$n..."; done
 echo "Liftoff, from $(uname -s)"
 ```
 
-- [ ] Run it
+- [ ] bash
+
+```javascript
+const words = ["jotter", "runs", "javascript", "too"];
+console.log(words.map(w => w[0].toUpperCase() + w.slice(1)).join(" "));
+```
+
+- [ ] JavaScript (needs node)
+
+```c
+#include <stdio.h>
+
+int main(void)
+{
+    for (int i = 1; i <= 5; i++)
+        printf("%d squared is %d\n", i, i * i);
+    return 0;
+}
+```
+
+- [ ] C (needs gcc or clang): compiled and run in one go
+
+```dot
+digraph G {
+    rankdir=LR;
+    idea -> draft -> run -> report;
+    run -> draft [label="fix"];
+}
+```
+
+- [ ] Graphviz (needs dot): the graph comes out as a picture
 
 On Windows, bash wants forward slashes: `cd C:/Users` rather than `cd C:\Users`. A cell that gets that wrong is told so under its error. In a bash cell, `python` is a real Python (Jotter's own, if the computer has none).
 
@@ -195,24 +196,103 @@ python -c "import sys; print('Python', sys.version.split()[0])"
 
 - [ ] It printed a Python version, not an offer from the Microsoft Store
 
-## Asking Claude
+## R
 
-A cell whose language is `claude` is not code: it is something asked of [Claude Code](https://claude.com/claude-code), which has to be installed and signed in on this computer. It works in the folder this document is in. The cell is where you type, as at a terminal: what you typed leaves it when it is sent, and is shown under the cell with what Claude says and does as it comes, on top of what was said before.
+R cells share one R session per document the way Python cells share a Python one. The downloads carry an R, used where the computer has none.
 
-```claude
-What is in this folder? Two sentences.
+```r
+heights <- c(152, 168, 175, 181, 190, 163)
+summary(heights)
 ```
 
-- [ ] Run it (Ctrl+Enter)
-- [ ] Type "And the biggest file?" in the same cell and run it again: it goes on with the same conversation
-- [ ] Clear Output (right-click the cell) ends the conversation; another claude cell is another one
-- [ ] Ask "Was anything in plot.py written before?": Claude can ask Seen Before (below), with `jotter --seen`, which works in a terminal too
+```r
+hist(heights, col = "tomato", main = "Heights", xlab = "cm")
+```
 
-Nobody is there to be asked for permission while a cell runs, so what Claude would have to ask about is refused, and said. **Cell > Claude Cells** is where you say what it may do without asking: look only, change files, or decide for itself what is safe. That is your choice on this computer; a document cannot make it for you. Claude is told to leave this document's own file alone, since Jotter would write over what it changed there: it says what it would change instead. Run All leaves claude cells alone: each is asked when you run it.
+- [ ] Both ran; the histogram is under the second cell
+- [ ] `install.packages("...")` puts a package in Jotter's own folder
+
+## SQL
+
+A `sql` cell runs in the Python session, on SQLite. The rows come back under the cell, and as `_` in the next Python cell.
+
+```sql
+CREATE TABLE IF NOT EXISTS shows (city TEXT, crowd INTEGER);
+DELETE FROM shows;
+INSERT INTO shows VALUES ('Tulsa', 120), ('Austin', 340), ('Denver', 210), ('Omaha', 85);
+SELECT city, crowd FROM shows ORDER BY crowd DESC;
+```
+
+```python
+print(sum(_["crowd"]), "people over", len(_), "shows")
+```
+
+- [ ] The query printed a table, and Python added it up
+
+A `:name` in a query is the Python variable of that name:
+
+```python
+smallest = 100
+```
+
+```sql
+SELECT city FROM shows WHERE crowd > :smallest;
+```
+
+- [ ] Omaha is not in it
+
+Tables live in a scratch database for as long as the session, unless a line `.open shows.db` in a cell names a file to keep them in. **Insert > Database** makes one without writing SQL: a file, a table, its columns.
+
+- [ ] Try Insert > Database
+
+## Libraries and pip
+
+The list down the right side (**View > Libraries**) shows what the Python behind the cells can `import`, with versions. Type in its box to find one. Libraries with something newer are marked; right-click to update one, or all.
+
+`pip install` works in a cell, on Linux and the Mac: the library goes into a folder of Jotter's own and can be imported straight away.
+
+```python
+%pip install --quiet cowsay
+import cowsay
+cowsay.cow("moo from a cell")
+```
+
+- [ ] It installed and ran (Linux and Mac)
+
+## Live values in the text
+
+A result can sit in a sentence and keep up with the analysis. Run this cell:
+
+```python
+birds = [12, 7, 31, 4, 19]
+total = sum(birds)
+```
+
+On the empty line below, type exactly `` We counted `=total` birds. `` (the closing backtick turns `=total` into the number):
+
+- [ ] The number appeared
+
+Now change `4` to `400` in the cell and run it again. The sentence changes with it.
+
+- [ ] The sentence kept up
+
+A graph can be shown again further on, the same way. Give the figure a name in a cell:
+
+```python
+bars = plt.figure(figsize=(5, 2.5))
+plt.bar(range(len(birds)), birds)
+plt.title("birds a day")
+```
+
+Then, on a line of its own, type `` `=bars` ``:
+
+- [ ] The graph appeared there too, and when `birds` changes and the cells run again, both copies redraw
+
+`` `=f"{total / len(birds):.1f}"` `` formats a value, and **Insert > Live Value** makes one from a box. Double-click one to change it, hover for what it is of. One that cannot be worked out yet keeps what it said, on red. **Cell > Update Live Values** works them all out again. A live value below an R cell is worked out in R.
 
 ## Typing into a running cell
 
-A running cell's output works like a terminal: what it prints shows as it comes, and you can type into it. Run this one; the cursor goes to its output. Type your name and press **Enter**.
+A running cell's output works like a terminal. Run this one; the cursor goes to its output. Type your name and press **Enter**.
 
 ```python
 name = input("What's your name? ")
@@ -222,7 +302,7 @@ print(f"Hi {name}, your PIN has {len(pin)} digits")
 
 - [ ] The answer went in, and the PIN showed as dots
 
-Backspace takes back what is not sent yet, **Ctrl+D** says there is no more, Ctrl+. stops the cell. When it ends, what it printed and what you typed are its output.
+Backspace takes back what is not sent yet, **Ctrl+D** says there is no more, Ctrl+. stops the cell.
 
 ```bash
 echo "Type lines for me to count, then Ctrl+D"
@@ -233,16 +313,14 @@ wc -l
 
 ## Questions and passwords
 
-When a cell asks for a password or yes or no, Jotter can also put the question in a window. Run this and answer it.
+When a cell asks for a password or yes or no, Jotter can put the question in a window.
 
 ```bash
 read -p "Deploy now? [y/N] " answer
 echo "You said: $answer"
 ```
 
-- [ ] The question came up in a window, and the answer reached the cell
-
-A password is asked for with the typing hidden. Type anything; this one only counts it.
+- [ ] The question came up, and the answer reached the cell
 
 ```bash
 read -s -p "Password: " secret
@@ -252,17 +330,17 @@ echo "Got ${#secret} characters, and kept them to myself"
 
 - [ ] The password box hid what was typed
 
-The same window answers ssh, git and sudo. To try it on a server of your own, put its name in and run it:
+The same window answers ssh, git and sudo. To try it on a server of your own:
 
 ```bash
 # ssh you@yourserver 'sudo -S whoami'
 ```
 
-ssh and git always ask through Jotter. For the rest (sudo, `read -p`, a yes or no), the tick box *Bring up a password prompt* in Cell > Environment Variables turns it on or off; on Windows it starts on.
+ssh and git always ask through Jotter. For the rest, the tick box *Bring up a password prompt* in Cell > Environment Variables turns it on or off; on Windows it starts on.
 
 ## Environment variables
 
-Keys and passwords belong in **Cell > Environment Variables**, not in the document: they are kept on this computer, can be locked with a password of their own, and every cell finds them.
+Keys and passwords belong in **Cell > Environment Variables**, not in the document: they are kept on this computer, can be sealed with a password of their own, and every cell finds them.
 
 1. Open Cell > Environment Variables and add the line `GREETING=hello from the settings`
 2. Run the cell below. Then, on a new line in it, type `print(GRE` and take the offer with **Tab**: it writes `os.environ["GREETING"]` for you
@@ -275,8 +353,6 @@ print(os.getenv("GREETING", "not set yet"))
 - [ ] It printed the greeting
 - [ ] Typing the start of the name offered to finish it
 
-Each language reads them its own way, and the offer is written that way:
-
 | In a | Write |
 | --- | --- |
 | bash cell | `$GREETING` |
@@ -288,62 +364,364 @@ Each language reads them its own way, and the offer is written that way:
 echo "bash says: $GREETING"
 ```
 
-- [ ] Run it
+- [ ] bash found it too
+- [ ] **Set a Password** there, close Jotter, open it, run a cell: it asks for the password once
 
-## Pictures and memes
+## Finishing lines
 
-Paste a picture from the clipboard, or drop a file on the page.
+While you type in a cell, a small list offers to finish the line with what the document already holds: lines of its other cells, `code` in its text, what its tables say, and names its code uses. Tab takes the first offer, the arrows and Enter pick another, Esc puts it away. Nothing comes from outside the document.
 
-- [ ] Paste or drop a picture on the line below
+```python
+# on the line below, type  bars = plt.f  and see what is offered
 
-- [ ] Right-click it: **Picture Size** makes it Small, Medium, Large or Full Width
-- [ ] **Save Picture As** saves it as a JPG (or a PNG, chosen in the save window)
-- [ ] **Copy Picture**, then paste it into another program
+```
 
-Now a meme. Press **Ctrl+Alt+M** on the empty line below.
+- [ ] An offer came, from the cells above
 
-- [ ] Click *Get the Popular Templates* and pick one, or open a picture of your own
-- [ ] Type the words; drag them on the picture to where they go
-- [ ] **Add Text** for another box, and a **Size** for each
-- [ ] **Crop**, then drag over the part to keep
-- [ ] Insert it (it goes in at half the page; right-click to change that)
+## A table of commands
 
-## Tables
-
-Insert > Table makes one. Tab walks its cells and adds a row at the end; right-click adds or removes rows and columns.
-
-| Thing | Done |
-| --- | --- |
-| Try a table | |
-
-- [ ] Tab past the last cell to add a row
-
-A **table of commands** is a table whose second column is headed Command (Insert > Table, Kind: Commands). The first column is what you call each one. Type that name in a code cell and the command beside it is offered: Tab puts the command, not the name.
+A table whose second column is headed **Command** is a table of commands (Insert > Table, Kind: Commands). Type the name in the first column in a code cell, press Tab, and the command beside it goes in.
 
 | Name | Command | What it does |
 | --- | --- | --- |
 | whats here | ls -la | lists this folder |
+| disk | df -h . | how full the disk is |
+| biggest | du -sh * \| sort -h \| tail -5 | the five biggest things here |
 
-- [ ] In a bash cell type `wh` and press Tab
+```bash
 
-## Saving, history, and crashes
+```
 
-Ctrl+S saves. What lands on disk is plain Markdown: a cell is a fenced code block, its output an `output` block after it, a picture a picture.
+- [ ] In the cell above type `wh` and press Tab; then `bi`
 
-Every save is kept. With nothing left to undo, **Ctrl+Z goes back to the save before**, and on to the one before that; Redo comes forward again. The saves are in a hidden folder beside the document.
+## Files named in cells
 
-- [ ] Save this page, change something, save again, then hold Ctrl+Z past the start of your changes
+A right click on a file's name in a cell, or in what a cell printed, offers to **load it in a cell** of its own, to **edit it in Jotter** (a window of its own) or to **open its folder**.
 
-If Jotter ever goes down with something unsaved, it offers it back the next time it starts, every window's worth.
+```bash
+ls
+```
+
+- [ ] Run it, right-click a file's name in the output, and load it below
+
+A file that is not a document (a script, a config: anything but `.md` and `.txt`) opens in Jotter as one cell. Saving writes that cell's text as the file and nothing else. `jotter plot.py --line 12` opens it at that line.
+
+## Asking Claude
+
+A cell whose language is `claude` is something asked of [Claude Code](https://claude.com/claude-code), which has to be installed and signed in. It works in the folder this document is in. What you type leaves the cell when it is sent, and the conversation builds up under it. **Ctrl+Alt+A** makes one.
+
+```claude
+What is in this folder? Two sentences.
+```
+
+- [ ] Run it (Ctrl+Enter)
+- [ ] Type "And the biggest file?" in the same cell and run it again: the same conversation goes on
+- [ ] Clear Output ends the conversation; another claude cell is another one
+
+What Claude may do without asking is set in **Cell > Claude Cells**: look only, change files, or decide for itself what is safe. That is your choice on this computer; a document cannot make it for you. Run All leaves claude cells alone.
+
+## Seen Before
+
+Jotter can learn your folders of code and tell you when a cell holds something it has seen there, even renamed.
+
+- [ ] **Cell > Seen Before > Learn a Folder…** and pick a folder of your own code
+- [ ] Paste a function from it into a cell: the foot of the window says *Seen before: name in file, line N*; click that to open the file there
+- [ ] With the cursor on a name in a cell, the foot of the window says whose it is and how much it is used
+- [ ] **What Is There Twice** lists the code the folder has more than once
+- [ ] **Use the Original** makes the cell a *linked cell*: it follows the file, and **Update Linked Cells** brings in what changed there
+- [ ] **View > Learned Folders** shows the folders and their files down the left side; double-click one to open it
+- [ ] In a terminal, `jotter --seen file.py` (or `jotter --seen name`) says the same thing; a claude cell can ask it too
 
 ## Reports
 
-**Hide All Code** in the Cell menu hides every cell's code and leaves its results, which turns a notebook into a report. Ctrl+Shift+H hides or shows just one.
+**Hide All Code** (the toolbar, or Cell menu) hides every cell's code and leaves its results, which turns a notebook into a report. **Ctrl+Shift+H** hides or shows just one.
 
 - [ ] Hide all the code on this page, then bring it back
-- [ ] **Ctrl+P** makes a PDF; File > Export as HTML makes a web page with the pictures inside it
+- [ ] **Ctrl+P** makes a PDF; **File > Export as HTML** makes a web page with the pictures inside it
 
-## Keys
+---
+
+# Part 2: Text editing
+
+## Typing Markdown
+
+Type the way you would in Markdown and the page formats itself as you go.
+
+| Type this | And you get |
+| --- | --- |
+| `# ` at the start of a line | a heading (`## ` and `### ` for smaller ones) |
+| `- ` or `1. ` | a bulleted or numbered list |
+| `[] ` | a checkbox |
+| `> ` | a quote |
+| `---` then Enter | a rule across the page |
+| `**bold**`, `*italic*`, `~~struck~~` | **bold**, *italic*, ~~struck~~ |
+| `` `code` `` | `code` |
+| `$x^2$` | $x^2$ |
+| ```` ```python ```` then Enter | a code cell |
+
+- [ ] Make a heading on the empty line below
+
+- [ ] **Ctrl+Alt+1**, **2**, **3** make a line a heading; **Ctrl+Alt+0** makes it body text again; the style box on the toolbar does the same
+- [ ] **Ctrl+B**, **Ctrl+I**, **Ctrl+U** for bold, italic, underline; **Ctrl+Shift+X** strikes through; **Ctrl+E** makes inline code
+
+## Lists and checkboxes
+
+- Lists nest. **Tab** pushes an item in, **Shift+Tab** pulls it back out.
+    - Like this one.
+        - And this one.
+- Enter on an empty item ends the list.
+
+1. Numbered lists count themselves
+2. Move an item and the numbers follow
+
+- [ ] Make a list on the line below, push an item in with Tab and out with Shift+Tab
+
+- [x] A ticked box stays ticked in the file
+- [ ] **Ctrl+Shift+7**, **8** and **9** make numbered, bulleted and checklist lines
+
+> A quote looks like this. Enter on an empty line gets you out of it.
+
+## Links
+
+Links look [like this](https://commonmark.org). **Ctrl+click** opens one; **Ctrl+K** makes or edits one; right-click one for Open Link and Edit Link.
+
+- [ ] Select a word and press Ctrl+K
+
+## Formulas
+
+Type LaTeX between dollar signs and it is typeset when you close them: $e^{i\pi} + 1 = 0$ sits in the line like a word. **Ctrl+M** opens a box for longer ones, with the result shown as you type. Double-click a formula to change it.
+
+Big ones get a line to themselves:
+
+$$
+\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+$$
+
+$$
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}^{-1} = \frac{1}{ad - bc} \begin{pmatrix} d & -b \\ -c & a \end{pmatrix}
+$$
+
+- [ ] Double-click a formula above and change it
+- [ ] Matrices need a LaTeX on the computer; without one, ordinary formulas are still drawn
+
+## Colour, highlight and alignment
+
+Colour, highlighting and alignment are on the Format menu and the toolbar, no HTML to remember:
+
+- [ ] Select a few words and give them a <span style="color:#1f5fbf">colour</span>, then a <span style="background-color:#fff3a3">highlight</span>
+- [ ] Centre a line with **Ctrl+Shift+E** (Ctrl+Shift+L puts it back, R is right, J is justified)
+- [ ] **Clear Formatting** (Format menu) takes it all off a selection
+
+<div align="center">This line is centred.</div>
+
+They are saved as the HTML other Markdown readers know: `<span style="color:...">` and `<div align="center">` (GitHub keeps the centring, though not the colours).
+
+## Fonts
+
+The font box on the toolbar (or Format > Font) sets the whole document in one of the faces built into Jotter: Roboto, Atkinson Hyperlegible, EB Garamond, Source Serif, Computer Modern (the LaTeX look: text and formulas match), Courier Prime and Comic Relief. The choice is saved in the document and goes into its PDF and HTML on any machine.
+
+- [ ] Set this page in EB Garamond, then Computer Modern, then back
+
+## Tables
+
+**Insert > Table** makes one. **Tab** walks its cells and adds a row at the end; right-click for Insert Row Above / Below, Insert Column Left / Right, Delete Row, Delete Column, Delete Table.
+
+| Song | Key | BPM |
+| --- | --- | --- |
+| Opener | E | 140 |
+| Slow one | D | 72 |
+
+- [ ] Tab past the last cell to add a row
+- [ ] Right-click and add a column
+- [ ] **Alt+Enter** in a table starts a paragraph below it
+
+## Spelling
+
+**View > Check Spelling** underlines what the dictionary does not know. Right-click a misspelt word for suggestions, or **Add to Dictionary**: it learns the word along with its plural and possessive.
+
+- [ ] Right-click thsi word and fix it
+- [ ] Add a word of your own (a band name, a plugin) to the dictionary
+
+## Thesaurus, definitions and rhymes
+
+Right-click any word spelt right, or select one and right-click, for **Definitions**, **Synonyms** and **Rhymes**. A synonym or a rhyme picked from the menu takes the word's place, in its capitals.
+
+I was so happy in the bright light of the morning.
+
+- [ ] Right-click *happy*: Synonyms > glad
+- [ ] Right-click *light*: Rhymes, by syllables, then near rhymes (*time* and *line*, *love* and *stuff*)
+- [ ] Select *morning* and right-click: Definitions
+- [ ] **Shift+F7** (View > Thesaurus & Rhymes): the panel down the right side follows the word at the cursor; type a word in its box to look that up instead; double-click a word in it to put it in the page
+
+## Find, replace, paste
+
+- [ ] **Ctrl+F** finds; **Ctrl+H** finds and replaces
+- [ ] **Ctrl+Shift+V** pastes as plain text, without the formatting it came with
+- [ ] **Ctrl+Alt+V** pastes Markdown: copy some Markdown text from anywhere and it comes in formatted
+
+## The look
+
+- [ ] **View > Colours**: try Halloween, then Winter Solstice, then back to LMS
+- [ ] **View > Dark Paper** turns the page dark
+- [ ] **Ctrl+=**, **Ctrl+-** and **Ctrl+0** zoom in, out and back (or Ctrl and the mouse wheel)
+- [ ] **View > Keyboard Shortcuts** shows every key the menus have, down the left side
+
+---
+
+# Part 3: Script writing
+
+## Script mode
+
+**Script > Script Mode** makes a whole document a screenplay: Courier, sixty letters to the line, and paragraphs that are scene headings, action, who speaks, how they say it (a parenthetical), what they say, and transitions. Try it in a new window, not here, since it changes the whole document:
+
+1. **File > New Window**
+2. **Script > Script Mode**
+3. Type `int. kitchen - night` and press Enter: it becomes a scene heading, in capitals
+4. Type the action: `Rain on the window. MARA sits alone with cold coffee.` and press Enter
+5. Press **Tab** on the empty line: it becomes a name. Type `mara` and press Enter: MARA, in capitals, and the line after it is for what she says
+6. Type `You're late.` and press Enter: back to action
+7. Press Tab twice on an empty line for a transition: `cut to:`
+
+- [ ] Scene heading, action, a name, a speech and a transition, each laid out as it is on paper
+- [ ] At the end of a line, Tab starts the other thing: who speaks after action, a parenthetical after a name
+- [ ] A name or place used once is offered again: start typing `ma` on a name line and Tab takes MARA
+- [ ] **Ctrl+1** to **Ctrl+6**, or the style box, make a line any of the six
+- [ ] **Ctrl+P** exports it laid out as a screenplay
+
+The saved file is [Fountain](https://fountain.io), the plain-text screenplay format, with `<!--script-->` at the end, so other screenplay programs open it.
+
+## Storyboard
+
+**View > Storyboard** opens a strip of frames down the right side, to sketch in beside the writing. It works in any document, script or not.
+
+- [ ] Put the cursor on this line and press **Ctrl+Alt+F**: a frame for it
+- [ ] Doodle in the frame with the mouse; pick another of the five inks and three widths
+- [ ] The eraser takes out the strokes it touches; each stroke is one Ctrl+Z
+- [ ] The page shows the frame small in its right margin, beside its line; click it to bring the frame up
+- [ ] Cut the line and paste it somewhere else: the frame goes with it
+- [ ] Delete the line: the frame goes too (Ctrl+Z brings both back)
+
+In a script, a whole speech has one frame. The drawings are saved in the document; they are not in what is exported.
+
+## Words for lyrics and dialogue
+
+The thesaurus and rhymes are made for this part. In a script or a lyric sheet:
+
+- [ ] Keep the Thesaurus & Rhymes panel open (Shift+F7) while you write: it follows the word you are on
+- [ ] Near rhymes are there for when a perfect one is too neat
+
+---
+
+# Part 4: Pictures
+
+## Putting pictures in
+
+Paste a picture from the clipboard, drop a file on the page, or **Insert > Picture**.
+
+- [ ] Paste or drop a picture on the line below
+
+- [ ] Drag its corner to resize it
+- [ ] Right-click it: **Picture Size** makes it Small, Medium, Large or Full Width, or its Original Size
+- [ ] **Save Picture As** saves it as a JPG (or a PNG, chosen in the save window)
+- [ ] **Copy Picture**, then paste it into another program
+
+A picture you put in is copied into the folder beside the document (`notes.assets/` for `notes.md`), so the document keeps it even when the original moves.
+
+## Pictures a cell makes
+
+Plots, Graphviz graphs, anything a notebook would show as a picture: they go in under the cell and into the same folder.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+y, x = np.mgrid[-1.5:1.5:500j, -1.5:1.5:500j]
+z = x + 1j * y
+n = np.zeros(z.shape)
+for i in range(60):                     # a Julia set: how long each point takes to fly off
+    z = np.where(np.abs(z) < 2, z * z + (-0.8 + 0.156j), z)
+    n += np.abs(z) < 2
+plt.figure(figsize=(4, 4))
+plt.imshow(n, cmap="magma")
+plt.axis("off")
+```
+
+- [ ] Run it: a picture, then right-click it and save it as a PNG
+- [ ] A named figure shown again with `` `=bars` `` (Part 1) is a picture too
+
+## Memes
+
+Press **Ctrl+Alt+M** on the empty line below (or Insert > Meme).
+
+- [ ] Click *Get the Popular Templates* and pick one, or open a picture of your own, or use the one on the clipboard
+- [ ] Type the words; drag them on the picture to where they go
+- [ ] **Add Text** for another box, and a **Size** for each
+- [ ] A caption on white above the picture instead of words on it
+- [ ] **Crop**, then drag over the part to keep
+- [ ] Insert it: it goes in at half the page, as an ordinary picture (right-click to change the size)
+
+## Pictures in what you export
+
+- [ ] **File > Export as HTML**: one web page, with the pictures inside it, to send anywhere
+- [ ] **Ctrl+P**: a PDF with the pictures at the size they are on the page
+
+---
+
+# Part 5: How saves work
+
+## The file
+
+**Ctrl+S** saves. What lands on disk is plain Markdown that any editor or GitHub can read:
+
+- a cell is a fenced code block, and what it printed is an `output` block after it (`error` for a traceback)
+- a picture is a picture, in `notes.assets/` beside `notes.md`
+- a hidden cell is an HTML comment, so other readers show only its results
+- a live value is `<span data-expr="total">473</span>`, so other readers show the number
+- the font is a comment on the last line; a screenplay ends in `<!--script-->`
+
+Opening a document never runs anything: the outputs are stored in the file.
+
+- [ ] Save this page, then open it in a plain text editor and look
+
+## Every save is kept
+
+Each save is kept in a hidden folder beside the document (`.notes.history/` for `notes.md`), with the pictures it had. With nothing left to undo, **Ctrl+Z goes back to the save before**, and on to the one before that; **Redo** comes forward again. So a document opened today can be taken back to how it was saved last week.
+
+- [ ] Save this page, change something, save again, then hold Ctrl+Z past the start of your changes: the page goes back through the saves
+- [ ] Redo comes forward again to where you were
+
+The file itself changes only when you save. Save an old version and it becomes the newest save, after the ones gone back over; **Save As** makes it a document of its own. The history folder is a git repository with a commit for each save (`git --git-dir=.notes.history log`), though Jotter needs no git to write or read it.
+
+## Reload from disk
+
+When another program writes the file (Claude, a script, a sync), **F5** (File > Reload from Disk, or the last button of the toolbar) shows the file as it is now. Anything on the page that was not saved is kept as one of the saves first, so Ctrl+Z gets it back.
+
+- [ ] Change something here without saving, press F5, then Ctrl+Z: your change is back
+
+## Crashes
+
+If Jotter goes down with something unsaved, it offers it back the next time it starts, every window's worth.
+
+## One window for each file
+
+A file is open in one window at a time: opening it again brings that window forward instead of making a second copy that could save over the first.
+
+- [ ] Open this page again from File > Open: the same window comes forward
+
+## Opening, importing, exporting
+
+- [ ] **File > Open** opens a `.md` as a document, anything else as one cell
+- [ ] **File > Import**, or a Markdown file dropped on the page, pulls it into this document; dropped on an empty window, it opens instead
+- [ ] **Ctrl+P** exports a PDF; **File > Export as HTML** a web page
+- [ ] From a terminal, `jotter --pdf notes.md notes.pdf` (add `letter` for US paper) makes the PDF with no window at all
+
+## Updates
+
+**Help > Check for Updates** asks GitHub whether a newer version is out. The Windows installer and the AppImage fetch it, check it against the release's checksums, and put it in place. Nothing goes to the network before you ask.
+
+---
+
+# Keys
 
 | Key | What it does |
 | --- | --- |
@@ -353,21 +731,29 @@ If Jotter ever goes down with something unsaved, it offers it back the next time
 | Ctrl+. | stop |
 | Ctrl+Alt+C | new code cell |
 | Ctrl+Alt+P | new plot |
+| Ctrl+Alt+A | new claude cell |
 | Ctrl+Alt+M | meme |
+| Ctrl+Alt+F | storyboard frame for this line |
 | Alt+Enter | new paragraph below the cell or table you are in |
 | Alt+Up, Alt+Down | move the cell |
 | Ctrl+Shift+D | duplicate the cell |
-| Ctrl+Shift+L, E, R, J | align left, centre, right, justify |
 | Ctrl+Shift+H | hide or show a cell's code |
 | Tab | take what a code cell offers to finish |
+| Ctrl+Alt+1, 2, 3, 0 | headings, body text |
+| Ctrl+B, I, U | bold, italic, underline |
+| Ctrl+Shift+X | strikethrough |
+| Ctrl+E | inline code |
+| Ctrl+Shift+7, 8, 9 | numbered, bulleted, checklist |
+| Ctrl+Shift+L, E, R, J | align left, centre, right, justify |
 | Ctrl+M | formula |
 | Ctrl+K | link |
+| Shift+F7 | thesaurus, definitions and rhymes |
 | Ctrl+F, Ctrl+H | find, replace |
 | Ctrl+Shift+V | paste as plain text |
+| Ctrl+Alt+V | paste Markdown |
+| Ctrl+1 to Ctrl+6 | script: the six kinds of line |
 | Ctrl+P | export PDF |
 | F5 | reload from disk |
 | Ctrl+=, Ctrl+-, Ctrl+0 | zoom in, out, actual size |
-
-Also in the View menu: Dark Paper, and Check Spelling, whose suggestions are on right-click. Help > Check for Updates looks for a new version.
 
 Now close this and write something.
