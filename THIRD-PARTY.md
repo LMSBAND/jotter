@@ -41,6 +41,8 @@ Where their source is:
 | | licence |
 | --- | --- |
 | Icons from KDE's [Breeze](https://invent.kde.org/frameworks/breeze-icons) theme (`data/icons/`), used where the desktop's theme lacks one | LGPL-3.0-or-later |
+| The thesaurus (`data/words/thesaurus.txt`), from LibreOffice's English thesaurus, which is [WordNet](https://wordnet.princeton.edu)'s | WordNet's licence (`licenses/WordNet.txt`) |
+| The rhyming dictionary (`data/words/rhymes.txt`), from [the CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict) | BSD-2-Clause (`licenses/CMUdict.txt`) |
 | The text faces (`data/fonts/`): Anton (for memes), Atkinson Hyperlegible Next, Computer Modern Unicode, Comic Relief, Courier Prime, EB Garamond, Roboto, Source Serif 4 | SIL Open Font License 1.1; each face's licence is in its folder, and is installed with Jotter |
 
 They are files in this source tree, under their own licences there, and the

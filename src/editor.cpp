@@ -5,6 +5,7 @@
 #include "mathtex.h"
 #include "render.h"
 #include "storyboard.h"
+#include "words.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -2123,6 +2124,23 @@ static void savePicture(QWidget *parent, const QImage &picture, const QString &a
         QMessageBox::warning(parent, QObject::tr("Save Picture"), QObject::tr("Could not save %1.").arg(QDir::toNativeSeparators(path)));
 }
 
+// The word the thesaurus is for: the one selected (a single word, give or take spaces
+// around it), or else the one under the pointer.
+bool Editor::pickedWord(const QTextCursor &cur, const QTextCursor &at, int *start, int *end, QString *word)
+{
+    if (!cur.hasSelection())
+        return m_renderer->wordAt(at.block(), at.positionInBlock(), start, end, word, false);
+    const QTextBlock block = document()->findBlock(cur.selectionStart());
+    if (block != document()->findBlock(cur.selectionEnd()))
+        return false;
+    const int from = cur.selectionStart() - block.position(), to = cur.selectionEnd() - block.position();
+    const QString text = block.text().mid(from, to - from);
+    const int lead = text.size() - QString(text).remove(QRegularExpression("^\\s+")).size();
+    if (!m_renderer->wordAt(block, from + lead, start, end, word, false))
+        return false;
+    return *start >= from && *end <= to && text.trimmed() == *word;
+}
+
 void Editor::contextMenuEvent(QContextMenuEvent *e)
 {
     QMenu menu(this);
@@ -2151,6 +2169,59 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
             });
         }
         menu.addAction(tr("Add \"%1\" to Dictionary").arg(word), this, [this, word] { m_renderer->learn(word); });
+        menu.addSeparator();
+    } else if (pickedWord(cur, at, &start, &end, &word)) {
+        // a word spelt right, under the pointer or selected: what it means, its synonyms and
+        // its rhymes, each of those put in its place when picked
+        const int base = cur.hasSelection() ? document()->findBlock(cur.selectionStart()).position() : at.block().position();
+        auto put = [this, base, start, end, word](QMenu *into, const QString &with) {
+            const QString text = Words::matchCase(with, word);
+            into->addAction(text, this, [this, base, start, end, text] {
+                QTextCursor c(document());
+                c.setPosition(base + start);
+                c.setPosition(base + end, QTextCursor::KeepAnchor);
+                c.insertText(text);
+            });
+        };
+        QMenu *defs = menu.addMenu(tr("Definitions"));
+        const QVector<Words::Meaning> meanings = Words::meanings(word);
+        for (const Words::Meaning &m : meanings.mid(0, 10)) {
+            QString text = m.pos + ". " + m.definition;
+            if (text.size() > 90)
+                text = text.left(88).trimmed() + QString::fromUtf8("\xE2\x80\xA6");
+            QAction *a = defs->addAction(text, this, [this, word] { emit lookUpRequested(word); });
+            a->setToolTip(m.definition);
+        }
+        defs->setToolTipsVisible(true);
+        defs->setEnabled(!defs->isEmpty());
+        QMenu *syn = menu.addMenu(tr("Synonyms"));
+        int left = 30;
+        for (const Words::Sense &s : Words::senses(word)) {
+            if (left <= 0)
+                break;
+            syn->addSection(s.pos);
+            int n = 0;
+            for (const QString &w : s.same + s.related)
+                if (n < 6 && left > 0) {
+                    put(syn, w);
+                    ++n, --left;
+                }
+        }
+        syn->setEnabled(!syn->isEmpty());
+        QMenu *rhy = menu.addMenu(tr("Rhymes"));
+        const Words::Rhymes r = Words::rhymes(word, [this](const QString &w) { return !m_renderer->misspelled(w); });
+        for (const auto &group : r.perfect) {
+            rhy->addSection(group.first == 1 ? tr("1 syllable") : tr("%1 syllables").arg(group.first));
+            for (const QString &w : group.second.mid(0, 10))
+                put(rhy, w);
+        }
+        if (!r.near.isEmpty()) {
+            rhy->addSection(tr("Near"));
+            for (const QString &w : r.near.mid(0, 10))
+                put(rhy, w);
+        }
+        rhy->setEnabled(!rhy->isEmpty());
+        menu.addAction(tr("Look Up \"%1\"").arg(word), this, [this, word] { emit lookUpRequested(word); });
         menu.addSeparator();
     }
 

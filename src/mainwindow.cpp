@@ -8,6 +8,7 @@
 #include "render.h"
 #include "storyboard.h"
 #include "vault.h"
+#include "words.h"
 
 #include <QAbstractItemView>
 #include <QAbstractTextDocumentLayout>
@@ -64,6 +65,8 @@
 #include <QPainter>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QTextBrowser>
+#include <QSplitter>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QVersionNumber>
@@ -760,6 +763,8 @@ void MainWindow::buildUi()
     QAction *shortcuts = view->addAction(QString());        // the list down the left side (set up below)
     QAction *libraries = view->addAction(QString());        // ...and the one down the right
     QAction *folders = view->addAction(QString());          // ...and the learned folders, down the left as well
+    QAction *wordsShown = view->addAction(QString());       // ...and the thesaurus and rhymes, down the right
+    wordsShown->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_F7));
     // Asking pip what is out of date asks the network: it can be left to the Libraries list's right-click menu.
     QAction *newer = add(view, tr("Look for &Newer Libraries at Start"), QString(), QKeySequence(), [this](bool on) {
         m_settings.setValue("libraryCheck", on);
@@ -1028,6 +1033,97 @@ void MainWindow::buildUi()
     });
     m_libraries->setVisible(m_settings.value("libraries", true).toBool());
     libraries->setChecked(!m_libraries->isHidden());
+
+    // thesaurus and rhymes (and definitions): for the word typed in, or else the word at the cursor, down the right
+    // side; a double click puts a word in the page, in place of that word (or the selection)
+    m_thesaurus = new QDockWidget(tr("Thesaurus & Rhymes"), this);
+    m_thesaurus->setObjectName("words");
+    m_thesaurus->setFeatures(QDockWidget::DockWidgetClosable);
+    m_thesaurus->setAllowedAreas(Qt::RightDockWidgetArea);
+    auto *wordSide = new QWidget(m_thesaurus);
+    auto *wordColumn = new QVBoxLayout(wordSide);
+    wordColumn->setContentsMargins(0, 0, 0, 0);
+    wordColumn->setSpacing(2);
+    m_wordFind = new QLineEdit(wordSide);
+    m_wordFind->setPlaceholderText(tr("Look up a word"));
+    m_wordFind->setClearButtonEnabled(true);
+    m_wordTree = new QTreeWidget(wordSide);
+    m_wordTree->setObjectName("wordTree");
+    m_wordTree->setHeaderHidden(true);
+    m_wordTree->setIndentation(10);
+    m_wordTree->setFrameShape(QFrame::NoFrame);
+    m_wordTree->setFocusPolicy(Qt::NoFocus);    // the keys stay with the page
+    m_wordMeans = new QTextBrowser(wordSide);
+    m_wordMeans->setObjectName("wordMeans");
+    m_wordMeans->setFrameShape(QFrame::NoFrame);
+    m_wordMeans->setFocusPolicy(Qt::NoFocus);
+    m_wordMeans->setOpenLinks(false);
+    auto *wordSplit = new QSplitter(Qt::Vertical, wordSide);
+    wordSplit->addWidget(m_wordMeans);
+    wordSplit->addWidget(m_wordTree);
+    wordSplit->setStretchFactor(0, 1);
+    wordSplit->setStretchFactor(1, 2);
+    wordColumn->addWidget(m_wordFind);
+    wordColumn->addWidget(wordSplit, 1);
+    m_thesaurus->setWidget(wordSide);
+    addDockWidget(Qt::RightDockWidgetArea, m_thesaurus);
+    if (!m_libraries->isHidden())
+        tabifyDockWidget(m_libraries, m_thesaurus);
+    connect(m_wordFind, &QLineEdit::returnPressed, this, [this] { lookUp(m_wordFind->text().trimmed()); });
+    connect(m_wordFind, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (text.trimmed().isEmpty())
+            lookUp(wordAtCursor());
+    });
+    auto *follow = new QTimer(this);        // the word at the cursor, once the cursor has rested
+    follow->setSingleShot(true);
+    follow->setInterval(250);
+    connect(follow, &QTimer::timeout, this, [this] {
+        const QString word = wordAtCursor();
+        if (m_wordFind->text().trimmed().isEmpty() && !word.isEmpty())
+            lookUp(word);
+    });
+    connect(m_editor, &QTextEdit::cursorPositionChanged, follow, [this, follow] {
+        if (m_thesaurus->isVisible())
+            follow->start();
+    });
+    connect(m_editor, &Editor::lookUpRequested, this, [this](const QString &word) {
+        m_thesaurus->show();
+        m_thesaurus->raise();
+        m_wordFind->setText(word);
+        lookUp(word);
+    });
+    connect(m_wordTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
+        if (item->childCount() || item->data(0, Qt::UserRole).toString().isEmpty())
+            return;
+        QTextCursor c = m_editor->textCursor();
+        QString like = c.selectedText();
+        int start = 0, end = 0;
+        const QString here = like.isEmpty() ? wordAtCursor(&start, &end) : QString();
+        const QString looked = m_wordTree->property("word").toString();
+        if (!here.isEmpty() && here.compare(looked, Qt::CaseInsensitive) == 0) {
+            c.setPosition(c.block().position() + start);
+            c.setPosition(c.block().position() + end, QTextCursor::KeepAnchor);
+            like = here;
+        }
+        const QString word = item->data(0, Qt::UserRole).toString();
+        c.insertText(like.isEmpty() ? word : Words::matchCase(word, like));
+        m_editor->setTextCursor(c);
+        m_editor->setFocus();
+    });
+    wordsShown->setText(tr("&Thesaurus && Rhymes"));
+    wordsShown->setCheckable(true);
+    connect(wordsShown, &QAction::triggered, this, [this](bool on) {
+        m_thesaurus->setVisible(on);
+        if (on) {
+            m_thesaurus->raise();
+            m_wordFind->clear();
+            lookUp(wordAtCursor());
+        }
+    });
+    connect(m_thesaurus, &QDockWidget::visibilityChanged, wordsShown, [this, wordsShown] { wordsShown->setChecked(!m_thesaurus->isHidden()); });
+    m_thesaurus->setVisible(m_settings.value("words", false).toBool());
+    wordsShown->setChecked(!m_thesaurus->isHidden());
+    QTimer::singleShot(2000, this, &Words::warm);     // ready for the first right-click on a word
 
     m_seen = new Pressable(this, [this] { openThere(m_seenAt); });
     m_seen->setObjectName("seen");
@@ -1398,6 +1494,91 @@ void MainWindow::freshen()
 // The tree of View > Learned Folders: each folder that was learned, and under
 // it the files that were read there, in the folders they are in. Made again
 // only when what is learned is not what it shows (what was open stays open).
+QString MainWindow::wordAtCursor(int *start, int *end) const
+{
+    const QTextCursor c = m_editor->textCursor();
+    int from = 0, to = 0;
+    QString word;
+    if (!m_editor->renderer()->wordAt(c.block(), c.positionInBlock(), &from, &to, &word, false))
+        return QString();
+    if (start)
+        *start = from;
+    if (end)
+        *end = to;
+    return word;
+}
+
+// The thesaurus and the rhymes for a word, in the panel: its senses, then its rhymes by
+// syllables, then the near ones.
+void MainWindow::lookUp(const QString &word)
+{
+    if (!m_wordTree)
+        return;
+    m_wordTree->clear();
+    m_wordMeans->clear();
+    m_wordTree->setProperty("word", word);
+    if (word.isEmpty())
+        return;
+    QFont bold = m_wordTree->font();
+    bold.setBold(true);
+    QFont quiet = m_wordTree->font();
+    quiet.setItalic(true);
+    auto group = [&](QTreeWidgetItem *parent, const QString &title, bool top) {
+        auto *g = parent ? new QTreeWidgetItem(parent, {title}) : new QTreeWidgetItem(m_wordTree, {title});
+        g->setFont(0, top ? bold : quiet);
+        g->setFlags(Qt::ItemIsEnabled);
+        return g;
+    };
+    auto words = [&](QTreeWidgetItem *parent, const QStringList &list) {
+        for (const QString &w : list) {
+            auto *item = new QTreeWidgetItem(parent, {w});
+            item->setData(0, Qt::UserRole, w);
+        }
+    };
+    const QVector<Words::Meaning> meanings = Words::meanings(word);
+    QString html = "<p><b>" + word.toHtmlEscaped() + "</b></p>";
+    if (meanings.isEmpty())
+        html += "<p><i>" + tr("No definition.") + "</i></p>";
+    QString pos;
+    for (const Words::Meaning &m : meanings) {
+        if (m.pos != pos) {
+            html += (pos.isEmpty() ? "" : "</ol>") + QString("<p><i>%1</i></p><ol>").arg(m.pos);
+            pos = m.pos;
+        }
+        html += "<li>" + m.definition.toHtmlEscaped();
+        if (!m.examples.isEmpty())
+            html += QString::fromUtf8(" <i>\xE2\x80\x9C") + m.examples.first().toHtmlEscaped() + QString::fromUtf8("\xE2\x80\x9D</i>");
+        html += "</li>";
+    }
+    if (!pos.isEmpty())
+        html += "</ol>";
+    m_wordMeans->setHtml(html);
+    const QVector<Words::Sense> senses = Words::senses(word);
+    QTreeWidgetItem *syn = group(nullptr, senses.isEmpty() ? tr("No synonyms for \"%1\"").arg(word)
+                                                           : tr("Synonyms of \"%1\"").arg(word), true);
+    for (const Words::Sense &s : senses) {
+        QStringList all = s.same;
+        for (const QString &w : s.related)
+            if (!all.contains(w))
+                all << w;
+        words(group(syn, s.pos + QString::fromUtf8(" \xE2\x80\x94 ") + all.mid(0, 3).join(", "), false), all);
+    }
+    Renderer *r = m_editor->renderer();
+    const Words::Rhymes rhymes = Words::rhymes(word, [r](const QString &w) { return !r->misspelled(w); });
+    QTreeWidgetItem *rhy = group(nullptr, rhymes.perfect.isEmpty() && rhymes.near.isEmpty()
+                                     ? tr("No rhymes for \"%1\"").arg(word) : tr("Rhymes for \"%1\"").arg(word), true);
+    for (const auto &g : rhymes.perfect)
+        words(group(rhy, g.first == 1 ? tr("1 syllable") : tr("%1 syllables").arg(g.first), false), g.second);
+    if (!rhymes.near.isEmpty())
+        words(group(rhy, tr("Near rhymes"), false), rhymes.near.mid(0, 150));
+    syn->setExpanded(true);
+    for (int i = 0; i < syn->childCount() && i < 3; ++i)
+        syn->child(i)->setExpanded(true);
+    rhy->setExpanded(true);
+    for (int i = 0; i < rhy->childCount(); ++i)
+        rhy->child(i)->setExpanded(true);
+}
+
 void MainWindow::fillFolders()
 {
     if (!m_folders || m_folders->isHidden())
@@ -2215,6 +2396,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     m_settings.setValue("shortcuts", !m_shortcuts->isHidden());
     m_settings.setValue("libraries", !m_libraries->isHidden());
     m_settings.setValue("folders", !m_folders->isHidden());
+    m_settings.setValue("words", !m_thesaurus->isHidden());
     clearRecovery();
     delete m_claim;         // the file is nobody's now
     m_claim = nullptr;
@@ -2736,6 +2918,17 @@ void MainWindow::updateLibraries(const QStringList &packages)
     p->start(python, args + packages);
 }
 
+QString MainWindow::versionOffered(const QJsonObject &release, bool mac)
+{
+    if (mac) {
+        static const QRegularExpression carried(QStringLiteral("^Jotter ([0-9][0-9.]*) for Mac"));
+        const QRegularExpressionMatch m = carried.match(release.value("labels").toObject().value("Jotter-arm64.dmg").toString());
+        if (m.hasMatch())
+            return m.captured(1);
+    }
+    return release.value("version").toString();
+}
+
 // Help > Check for Updates: ask where releases are published whether there is
 // a newer Jotter, and put it in place of this one if this one can be replaced
 // (the Windows installer, the AppImage). Nothing is asked of the network until
@@ -2922,17 +3115,6 @@ void MainWindow::editEnvironment()
                           "question a command stops at (on Windows, also sudo -S on another machine over ssh).\n"
                           "With it on, a command that waits for input waits until it gets it, or until Stop."));
     layout->addWidget(prompt);
-QString MainWindow::versionOffered(const QJsonObject &release, bool mac)
-{
-    if (mac) {
-        static const QRegularExpression carried(QStringLiteral("^Jotter ([0-9][0-9.]*) for Mac"));
-        const QRegularExpressionMatch m = carried.match(release.value("labels").toObject().value("Jotter-arm64.dmg").toString());
-        if (m.hasMatch())
-            return m.captured(1);
-    }
-    return release.value("version").toString();
-}
-
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QString password = m_envPassword;       // as the dialog leaves it
     QPushButton *lock = buttons->addButton(QString(), QDialogButtonBox::ActionRole);

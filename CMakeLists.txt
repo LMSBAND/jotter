@@ -35,6 +35,7 @@ add_library(jottercore STATIC
   src/history.cpp
   src/recall.cpp
   src/exporter.cpp
+  src/words.cpp
   src/mainwindow.cpp
   data/resources.qrc
 )

@@ -394,15 +394,15 @@ void Renderer::spell(const QString &text, const QVector<QPair<int, int>> &skip)
     }
 }
 
-bool Renderer::wordAt(const QTextBlock &block, int column, int *start, int *end, QString *word)
+bool Renderer::wordAt(const QTextBlock &block, int column, int *start, int *end, QString *word, bool misspeltOnly)
 {
-    if (!m_dict || kindOf(block) == Code || kindOf(block) == Output || kindOf(block) == Raw)
+    if ((misspeltOnly && !m_dict) || kindOf(block) == Code || kindOf(block) == Output || kindOf(block) == Raw)
         return false;
     auto it = wordPattern().globalMatch(block.text());
     while (it.hasNext()) {
         const auto m = it.next();
         if (m.capturedStart() <= column && column <= m.capturedEnd()) {
-            if (!misspelled(m.captured()))
+            if (misspeltOnly && !misspelled(m.captured()))
                 return false;
             *start = m.capturedStart();
             *end = m.capturedEnd();

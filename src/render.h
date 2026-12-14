@@ -39,7 +39,8 @@ public:
     void setSpellCheck(bool on);
     bool spellCheck() const { return m_dict != nullptr; }
     bool misspelled(const QString &word);
-    bool wordAt(const QTextBlock &block, int column, int *start, int *end, QString *word);  // a misspelt word there?
+    bool wordAt(const QTextBlock &block, int column, int *start, int *end, QString *word,
+                bool misspeltOnly = true);     // a (misspelt) word there?
     QStringList suggestions(const QString &word);
     void learn(const QString &word);
 

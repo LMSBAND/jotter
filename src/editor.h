@@ -149,6 +149,7 @@ signals:
     void themeChanged();                    // colours, fonts or zoom
     void boardsChanged();                   // a storyboard frame came, went, moved or was drawn in
     void boardPicked(int index);            // a frame's small picture in the page's margin was clicked
+    void lookUpRequested(const QString &word);      // the thesaurus and rhymes for it, in their panel
 
 protected:
     bool event(QEvent *e) override;
@@ -159,6 +160,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e) override;
     void mouseDoubleClickEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
+    bool pickedWord(const QTextCursor &cur, const QTextCursor &at, int *start, int *end, QString *word);
     void paintEvent(QPaintEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
     QMimeData *createMimeDataFromSelection() const override;

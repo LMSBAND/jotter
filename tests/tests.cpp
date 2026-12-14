@@ -15,6 +15,7 @@
 #include "storyboard.h"
 #include "meme.h"
 #include "recall.h"
+#include "words.h"
 #include <QMovie>
 #include <QMenuBar>
 
@@ -29,6 +30,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <QTextBrowser>
 #include <QDialog>
 #include <QDir>
 #include <QSettings>
@@ -1918,6 +1920,138 @@ static void test_spelling()
     CHECK(!r->wordAt(t.ed.document()->firstBlock(), 7, &start, &end, &word));
 }
 
+// The thesaurus and the rhyming dictionary are built in.
+static void test_words()
+{
+    QElapsedTimer clock;
+    clock.start();
+    const QVector<Words::Sense> happy = Words::senses("Happy");
+    std::printf("  (thesaurus read in %lld ms)\n", clock.restart());
+    bool glad = false, joyful = false;
+    for (const Words::Sense &s : happy) {
+        CHECK(!s.same.contains("happy") && !s.related.contains("happy"));
+        glad = glad || s.same.contains("glad");
+        joyful = joyful || s.related.contains("joyful");
+    }
+    CHECK(glad && joyful);
+    CHECK(Words::senses("zzxq").isEmpty());
+
+    const Words::Rhymes love = Words::rhymes("love");
+    std::printf("  (rhymes read in %lld ms)\n", clock.restart());
+    QStringList one;
+    for (const auto &g : love.perfect)
+        if (g.first == 1)
+            one = g.second;
+    CHECK(one.contains("dove") && one.contains("glove") && one.contains("of") && !one.contains("love"));
+    bool above = false;
+    for (const auto &g : love.perfect)
+        above = above || (g.first == 2 && g.second.contains("above"));
+    CHECK(above);
+    CHECK(love.near.contains("stuff") && !love.near.contains("dove") && !love.near.contains("cat"));
+    const Words::Rhymes time = Words::rhymes("Time");
+    CHECK(time.near.contains("line"));
+    // a keep that says no leaves a word out
+    for (const auto &g : Words::rhymes("love", [](const QString &w) { return w != "glove"; }).perfect)
+        CHECK(!g.second.contains("glove"));
+    CHECK(Words::rhymes("zzxq").perfect.isEmpty());
+    CHECK(Words::syllables("beautiful") == 3 && Words::syllables("zzxq") == 0);
+    CHECK(Words::matchCase("glad", "Happy") == "Glad" && Words::matchCase("glad", "HAPPY") == "GLAD"
+          && Words::matchCase("glad", "happy") == "glad");
+
+    // any word, not only a misspelt one, can be found under the cursor for them
+    Typist t;
+    t.type("a happy song");
+    int start = 0, end = 0;
+    QString word;
+    CHECK(t.ed.renderer()->wordAt(t.ed.document()->firstBlock(), 4, &start, &end, &word, false) && word == "happy"
+          && start == 2 && end == 7);
+    CHECK(Words::senses("run").first().same == QStringList({"tally"}));    // its own entry, commonest sense first
+
+    // right-click on a word: Synonyms and Rhymes, each put in place of it
+    QTextCursor c(t.ed.document());
+    c.setPosition(4);
+    const QPoint at = t.ed.cursorRect(c).center();
+    auto pick = [&](const QString &submenu, const QString &item) {
+        bool found = false;
+        QTimer::singleShot(100, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            for (QAction *a : menu ? menu->actions() : QList<QAction *>())
+                if (a->menu() && a->text() == submenu)
+                    for (QAction *b : a->menu()->actions())
+                        if (b->text() == item && !found) {
+                            found = true;
+                            b->trigger();
+                        }
+            if (menu)
+                menu->close();
+        });
+        QContextMenuEvent e(QContextMenuEvent::Mouse, at, t.ed.viewport()->mapToGlobal(at));
+        QApplication::sendEvent(t.ed.viewport(), &e);
+        return found;
+    };
+    CHECK(pick("Synonyms", "glad"));
+    CHECK_EQ(t.md(), QString("a glad song\n"));
+    CHECK(pick("Rhymes", "bad"));
+    CHECK_EQ(t.md(), QString("a bad song\n"));
+    // ...or on a word selected, spaces and all
+    c.setPosition(1);
+    c.setPosition(6, QTextCursor::KeepAnchor);
+    t.ed.setTextCursor(c);
+    CHECK(pick("Synonyms", "big"));
+    CHECK_EQ(t.md(), QString("a big song\n"));
+    c.setPosition(0);
+    c.setPosition(5, QTextCursor::KeepAnchor);      // two words: not for the thesaurus
+    t.ed.setTextCursor(c);
+    CHECK(!pick("Synonyms", "large"));
+
+    // definitions: commonest first, with what they say for an example
+    const QVector<Words::Meaning> means = Words::meanings("Happy");
+    CHECK(!means.isEmpty() && means.first().pos == "adj"
+          && means.first().definition == "enjoying or showing or marked by joy or pleasure"
+          && means.first().examples.contains("a happy smile"));
+    CHECK(Words::meanings("zzxq").isEmpty());
+
+    {
+        MainWindow w;
+        w.resize(1100, 900);
+        w.show();
+        // View > Thesaurus & Rhymes: for the word at the cursor; a double click puts one in its place
+        auto *words = w.findChild<QTreeWidget *>("wordTree");
+        QAction *thesaurus = nullptr;
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->text() == "&Thesaurus && Rhymes")
+                thesaurus = a;
+        CHECK(words && thesaurus && thesaurus->shortcut() == QKeySequence(Qt::SHIFT + Qt::Key_F7));
+        if (words && thesaurus) {
+            auto *page = w.findChild<Editor *>();
+            page->textCursor().insertText("Bright light");
+            QTextCursor at = page->textCursor();
+            at.setPosition(2);
+            page->setTextCursor(at);
+            thesaurus->trigger();
+            CHECK(words->isVisible() && words->topLevelItemCount() == 2);
+            auto *means = w.findChild<QTextBrowser *>("wordMeans");
+            CHECK(means && means->toPlainText().contains("emitting or reflecting light readily or in large amounts"));
+            CHECK_EQ(words->topLevelItem(0)->text(0), QString("Synonyms of \"Bright\""));
+            QTreeWidgetItem *rhymes = words->topLevelItem(1), *night = nullptr;
+            for (int g = 0; g < rhymes->childCount(); ++g)
+                for (int i = 0; i < rhymes->child(g)->childCount(); ++i)
+                    if (rhymes->child(g)->child(i)->text(0) == "night")
+                        night = rhymes->child(g)->child(i);
+            CHECK(night);
+            if (night)
+                emit words->itemDoubleClicked(night, 0);
+            CHECK_EQ(page->document()->firstBlock().text(), QString("Night light"));
+            at.setPosition(9);      // the cursor moves on: the panel follows it
+            page->setTextCursor(at);
+            QTest::qWait(400);
+            CHECK_EQ(words->topLevelItem(1)->text(0), QString("Rhymes for \"light\""));
+            thesaurus->trigger();
+            CHECK(!words->isVisible());
+        }
+    }
+}
+
 // A PDF comes out of whatever prints pages on this machine: Jotter's own helper,
 // or a browser run without a window.
 static void test_pdf()
@@ -2610,6 +2744,16 @@ static void test_window()
         }
         qunsetenv("JOTTER_UPDATE_URL");
         qunsetenv("APPIMAGE");
+        // a release that went out before its Mac build carries the one before's, and says so: that is what a Mac is offered
+        {
+            QJsonObject labels, info;
+            info.insert("version", "0.10.1");
+            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.1"));
+            labels.insert("Jotter-arm64.dmg", "Jotter 0.10.0 for Mac");
+            info.insert("labels", labels);
+            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.0"));
+            CHECK_EQ(MainWindow::versionOffered(info, false), QString("0.10.1"));
+        }
     }
 #endif
 
@@ -2744,16 +2888,6 @@ static void test_dialogs()
     int missing = 0;
 #ifdef Q_OS_WIN
     const QString shell = "powershell";     // the shell the language menu offers
-        // a release that went out before its Mac build carries the one before's, and says so: that is what a Mac is offered
-        {
-            QJsonObject labels, info;
-            info.insert("version", "0.10.1");
-            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.1"));
-            labels.insert("Jotter-arm64.dmg", "Jotter 0.10.0 for Mac");
-            info.insert("labels", labels);
-            CHECK_EQ(MainWindow::versionOffered(info, true), QString("0.10.0"));
-            CHECK_EQ(MainWindow::versionOffered(info, false), QString("0.10.1"));
-        }
 #else
     const QString shell = "bash";
 #endif
@@ -4684,6 +4818,20 @@ static void test_recall()
             folders->trigger();
             CHECK(!tree->isVisible());
         }
+        // the program's icon is the LMS shakebot: red, on black
+        {
+            const QImage bot = QIcon(":/jotter.svg").pixmap(128, 128).toImage();
+            CHECK(!bot.isNull());
+            int red = 0, black = 0;
+            for (int y = 0; y < bot.height(); ++y)
+                for (int x = 0; x < bot.width(); ++x) {
+                    const QColor c = bot.pixelColor(x, y);
+                    red += c.alpha() > 200 && c.red() > 200 && c.green() < 60 && c.blue() < 60;
+                    black += c.alpha() > 200 && c.lightness() < 20;
+                }
+            CHECK(red > bot.width() * bot.height() / 20);
+            CHECK(black > bot.width() * bot.height() / 3);
+        }
         // View > Colours: another scheme of colours around the page, at once, and kept
         {
             const QString lms = w.styleSheet();
@@ -4818,20 +4966,6 @@ static void test_recall()
             QDir().mkpath(QFileInfo(place.path() + "/" + name).absolutePath());
             QFile f(place.path() + "/" + name);
             CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        // the program's icon is the LMS shakebot: red, on black
-        {
-            const QImage bot = QIcon(":/jotter.svg").pixmap(128, 128).toImage();
-            CHECK(!bot.isNull());
-            int red = 0, black = 0;
-            for (int y = 0; y < bot.height(); ++y)
-                for (int x = 0; x < bot.width(); ++x) {
-                    const QColor c = bot.pixelColor(x, y);
-                    red += c.alpha() > 200 && c.red() > 200 && c.green() < 60 && c.blue() < 60;
-                    black += c.alpha() > 200 && c.lightness() < 20;
-                }
-            CHECK(red > bot.width() * bot.height() / 20);
-            CHECK(black > bot.width() * bot.height() / 3);
-        }
             f.write(text.toUtf8());
         };
         put("skatepark/skate/game.gd", skate);
@@ -5548,6 +5682,7 @@ int main(int argc, char **argv)
         {"editor_structure", test_editor_structure},
         {"editor_files", test_editor_files},
         {"spelling", test_spelling},
+        {"words", test_words},
         {"pdf", test_pdf},
         {"script", test_script},
         {"fonts", test_fonts},

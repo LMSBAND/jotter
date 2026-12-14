@@ -10,6 +10,10 @@
     <file>update_worker.py</file>
     <file>meme_worker.py</file>
     <file>welcome.md</file>
+    <file>words/thesaurus.txt</file>
+    <file>words/rhymes.txt</file>
+    <file>words/glosses.txt</file>
+    <file>words/defined.txt</file>
     <file>fonts/anton/Anton-Regular.ttf</file>
     <file>fonts/atkinson/AtkinsonHyperlegibleNext-Bold.ttf</file>
     <file>fonts/atkinson/AtkinsonHyperlegibleNext-BoldItalic.ttf</file>
