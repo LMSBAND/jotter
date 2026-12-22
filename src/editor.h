@@ -10,6 +10,7 @@
 #include "objects.h"
 #include "theme.h"
 
+#include <QElapsedTimer>
 #include <QSet>
 #include <functional>
 #include <QStringList>
@@ -125,6 +126,7 @@ public:
     bool hasStyle(Style style) const;
     int listState() const;                  // 0 none, 1 bullets, 2 numbers, 3 checklist
     bool cellBusy() const { return m_isRunning || !m_queue.isEmpty(); }
+    qreal reelAngle() const;                        // how far round the running cell's tape reel is, in degrees
     bool hasVisibleCode() const;
     bool hasHiddenCode() const;
     QTextCharFormat formatAt(int pos) const;            // of the character at pos
@@ -231,6 +233,7 @@ private:
     QVector<int> valuePositions(QStringList *exprs) const;
     void applyValues(const QStringList &exprs, const QJsonArray &values);
     bool inRunningOutput(const QTextCursor &c) const;
+    void turnReel();                                // the running cell's reel, a step on
     void showLive();                                // the running cell's output as it is so far, with what is being typed
     void toOutputEnd(const QTextBlock &head);
     bool handleBackspace(QTextCursor &c);
@@ -328,6 +331,8 @@ private:
     RunEdit beginRunEdit(QTextCursor &c, int at);   // an edit a run makes under its cell...
     void endRunEdit(QTextCursor &c, const RunEdit &e);
     void removeBelow(QTextCursor &c, const QTextBlock &above, const QTextBlock &last);
+    QTimer *m_reel = nullptr;                       // ticks while a cell runs
+    QElapsedTimer m_reelClock;
     QTimer *m_live = nullptr;                       // output arriving is shown at most this often
     int m_liveSteps = -1;                           // the undo depth after the running cell's last output: the next joins it
     bool m_touched = false;                         // keys pressed elsewhere since the cell started: the cursor is left where it is

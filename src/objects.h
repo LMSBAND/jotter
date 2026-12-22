@@ -86,6 +86,9 @@ private:
     Geometry geometry(QTextDocument *doc, int pos, const QTextFormat &format) const;
 };
 
+// What a running cell shows where its play button was: a tape reel, turned by `angle` (degrees).
+void drawReel(QPainter *painter, const QPointF &centre, qreal radius, qreal angle, const QColor &ink, const QColor &ground);
+
 // A hidden cell: a small pill, so you can see (and run, and reopen) what is there.
 class FoldHandler : public ObjectHandler
 {

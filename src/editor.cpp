@@ -136,6 +136,18 @@ Editor::Editor(QWidget *parent) : QTextEdit(parent), theme(Theme::systemIsDark()
         if (!m_live->isActive())
             m_live->start();
     });
+    // While a cell runs, its reel turns: only where it is drawn is painted again.
+    m_reel = new QTimer(this);
+    m_reel->setInterval(50);
+    connect(m_reel, &QTimer::timeout, this, &Editor::turnReel);
+    connect(this, &Editor::cellsChanged, this, [this] {
+        if (!m_isRunning)
+            m_reel->stop();
+        else if (!m_reel->isActive()) {
+            m_reelClock.start();
+            m_reel->start();
+        }
+    });
     connect(m_kernel, &Kernel::waiting, this, [this] {
         showLive();
         const QTextBlock head = m_isRunning ? headOf(m_running) : QTextBlock();
@@ -345,6 +357,29 @@ qreal Editor::availWidth(int pos) const
         w = w / qMax(1, t->columns()) - 2 * t->format().cellPadding() - 6;
     const int indent = b.textList() ? b.textList()->format().indent() : f.indent();
     return qMax(40.0, w - f.leftMargin() - f.rightMargin() - indent * doc->indentWidth());
+}
+
+qreal Editor::reelAngle() const
+{
+    return m_reelClock.isValid() ? (m_reelClock.elapsed() % 1600) * 360.0 / 1600 : 0;
+}
+
+void Editor::turnReel()
+{
+    const QTextBlock head = m_isRunning ? headOf(m_running) : QTextBlock();
+    if (!head.isValid()) {
+        m_reel->stop();
+        return;
+    }
+    const QPointF scrolled(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    if (kindOf(head) == Code) {
+        QRectF play, label, close;
+        tagRects(head, &play, &label, &close);
+        viewport()->update(play.translated(-scrolled).toAlignedRect());
+    }
+    for (auto it = m_objects.constBegin(); it != m_objects.constEnd(); ++it)        // the cell hidden: its pill
+        if (it.value().second == ObjFold && cellState(document()->findBlock(it.key())) == "running")
+            viewport()->update(FoldHandler::playRect(it.value().first).translated(-scrolled).toAlignedRect());
 }
 
 void Editor::noteObject(int pos, const QRectF &rect, int type)
@@ -2784,7 +2819,7 @@ void Editor::paintUnder(QPainter &p, const QRectF &clip, int firstVisibleY)
                 const QPointF mid = play.center();
                 const qreal s = play.height() * 0.22;
                 if (state == "running")
-                    p.drawRect(QRectF(mid.x() - s, mid.y() - s, 2 * s, 2 * s));
+                    drawReel(&p, mid, play.height() * 0.4, reelAngle(), theme.accent, theme.codeBg);
                 else if (Kernel::canRun(info))
                     p.drawPolygon(QPolygonF({QPointF(mid.x() - s * 0.8, mid.y() - s), QPointF(mid.x() + s, mid.y()),
                                              QPointF(mid.x() - s * 0.8, mid.y() + s)}));

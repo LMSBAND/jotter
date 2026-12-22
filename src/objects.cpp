@@ -316,6 +316,24 @@ QRectF FoldHandler::closeRect(const QRectF &rect)
     return QRectF(rect.right() - rect.height() - 2, rect.top(), rect.height(), rect.height());
 }
 
+void drawReel(QPainter *painter, const QPointF &centre, qreal radius, qreal angle, const QColor &ink, const QColor &ground)
+{
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(ink);
+    painter->drawEllipse(centre, radius, radius);
+    painter->translate(centre);
+    painter->rotate(angle);
+    painter->setBrush(ground);
+    for (int i = 0; i < 3; ++i) {       // the three windows of the flange
+        painter->drawEllipse(QPointF(0, -radius * 0.56), radius * 0.27, radius * 0.27);
+        painter->rotate(120);
+    }
+    painter->drawEllipse(QPointF(0, 0), radius * 0.16, radius * 0.16);      // the spindle
+    painter->restore();
+}
+
 void FoldHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int pos, const QTextFormat &format)
 {
     const Theme &th = ed->theme;
@@ -335,7 +353,7 @@ void FoldHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocumen
     painter->setPen(Qt::NoPen);
     painter->setBrush(state.isEmpty() ? th.muted : th.accent);
     if (state == "running") {
-        painter->drawRect(QRectF(cx - s, cy - s, 2 * s, 2 * s));
+        drawReel(painter, QPointF(cx, cy), pr.height() * 0.36, ed->reelAngle(), th.accent, th.codeBg);
     } else if (Kernel::canRun(format.stringProperty(PLang))) {
         painter->drawPolygon(QPolygonF({QPointF(cx - s * 0.8, cy - s), QPointF(cx + s, cy), QPointF(cx - s * 0.8, cy + s)}));
     }
