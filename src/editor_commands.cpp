@@ -1464,17 +1464,21 @@ void Editor::runNext()
 
 void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
 {
-    const QTextBlock head = headOf(m_running);
+    QTextBlock head = headOf(m_running);
     const bool typing = inRunningOutput(textCursor());
     m_live->stop();
     m_isRunning = false;
     m_running = RunRef();
     m_typed.clear();
     if (head.isValid()) {
+        // (Taking out all that is under an empty line makes that line another block: the cell is asked for
+        // again by where it is, after anything that may have done so.)
+        const int pos = head.position();
         if (m_asking)
             showClaude(head, items, false);
         else
             setOutputs(head, items);
+        head = document()->findBlock(pos);
         if (typing)
             toOutputEnd(head);
         // A claude cell keeps which conversation it is: what is asked in it next goes on with it.
@@ -1786,8 +1790,11 @@ void Editor::clearOutputs(bool all)
         QString info, code;
         cellSource(heads[i], &info, &code);
         const QTextBlock own = langName(info) == "claude" ? claudeEnd(heads[i]) : QTextBlock();
-        if (own.isValid() && own != cellEnd(heads[i]))
+        if (own.isValid() && own != cellEnd(heads[i])) {
+            const int pos = heads[i].position();
             removeBelow(c, cellEnd(heads[i]), own);
+            heads[i] = document()->findBlock(pos);      // (an empty line that lost what was under it is another block now)
+        }
         QTextBlock last;
         if (!cellOutputs(heads[i], nullptr, &last))
             continue;

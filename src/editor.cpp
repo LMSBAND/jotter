@@ -1613,12 +1613,13 @@ void Editor::showLive()
     if (items.isEmpty())
         return;         // nothing yet: what it printed last time stays until there is
     const bool typing = inRunningOutput(textCursor());
+    const int pos = head.position();
     if (m_asking)
         showClaude(head, items, true);
     else
         setOutputs(head, items, true);
     if (typing)
-        toOutputEnd(head);
+        toOutputEnd(document()->findBlock(pos));
 }
 
 void Editor::toOutputEnd(const QTextBlock &head)

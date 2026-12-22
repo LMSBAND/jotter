@@ -5255,7 +5255,9 @@ static void test_claude()
         "\"permission_denials\":[{\"tool_name\":\"Edit\",\"tool_use_id\":\"t2\",\"tool_input\":{\"file_path\":\"" + here + "/note.txt\"}}]}\n");
     // what it was started with and asked are kept, to be looked at; SAY names what it says
     put("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + here + "/args.txt\"\nprintf '%s' \"$PATH\" > \"" + here + "/path.txt\"\ncat > \"" + here + "/asked.txt\"\n"
-                  "[ \"$SAY\" = fail ] && { echo 'Not logged in' >&2; exit 1; }\n[ \"$SAY\" = slow ] && sleep 30\ncat \"" + here + "/${SAY:-said}.jsonl\"\n", true);
+                  "[ \"$SAY\" = fail ] && { echo 'Not logged in' >&2; exit 1; }\n[ \"$SAY\" = slow ] && sleep 30\n"
+                  "[ \"$SAY\" = steps ] && { head -n 3 \"" + here + "/said.jsonl\"; sleep 1; tail -n +4 \"" + here + "/said.jsonl\"; exit 0; }\n"
+                  "cat \"" + here + "/${SAY:-said}.jsonl\"\n", true);
     // JOTTER_CLAUDE_LIVE=<home>: the real one, once, as whoever that home belongs to has it set up.
     if (qEnvironmentVariableIsSet("JOTTER_CLAUDE_LIVE")) {
         qputenv("HOME", qgetenv("JOTTER_CLAUDE_LIVE"));
@@ -5484,7 +5486,29 @@ static void test_claude()
         CHECK(!slurp("args.txt").contains("--resume"));
         CHECK_EQ(t.md().count("session=\"9a0a967f-2a53\""), 2);
 
+        // what it does is under the cell to be watched while it works, and folded away when it is done
+        t.ed.loadMarkdown("```claude\nWhat is the second word of note.txt?\n```\n\nAfter.\n");
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        qputenv("SAY", "steps");
+        for (int ask = 0; ask < 2; ++ask) {
+            if (ask)
+                t.type("Again?");
+            t.key(Qt::Key_Return, Qt::ControlModifier);
+            CHECK(until([&] { return t.md().contains(QString::fromUtf8("```output\n\xE2\x80\xBA Read ")); }));
+            CHECK(t.ed.cellBusy());
+            CHECK(until([&] { return !t.ed.cellBusy(); }));
+            CHECK(!t.md().contains("```output"));
+            CHECK(t.md().startsWith("```claude session=\"9a0a967f-2a53\"\n\n```\n\n" + did + "```response\n> "));
+            CHECK(cellHead(t.ed.textCursor().block()) == cellHeads(t.ed.document()).value(0));
+            CHECK(t.tidy());
+        }
+        CHECK(t.md().contains("> Again?\n\nThe second word is bravo.\n\n" + rule + "\n\n> What is the second word of note.txt?\n\nThe second word is bravo.\n```\n\nAfter.\n"));
+        t.ed.clearOutputs(false);
+        CHECK_EQ(t.md(), QString("```claude\n\n```\n\nAfter.\n"));
+
         // Run All does not ask anything
+        t.ed.loadMarkdown(kept);
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).last()));
         t.type("Not this");
         qunsetenv("SAY");
         t.ed.runAll();
