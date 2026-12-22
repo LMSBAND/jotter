@@ -1454,6 +1454,7 @@ void Editor::runNext()
             setOutputs(head, {}, true);
             setThinking(document()->findBlock(pos), QString());
             setResponse(document()->findBlock(pos), responseText({}));
+            emit asked();
         }
         m_kernel->run(info, code, cwd, m_store.writeDir(),
                       [this](const QVector<Kernel::Item> &items, bool ok) { finishRun(items, ok); });
@@ -2162,7 +2163,7 @@ QString Editor::putCell(const QString &info, const QString &code, bool *ok)
     // its own), or the one the cursor is in
     QTextBlock under;
     const QTextBlock running = m_isRunning ? headOf(m_running) : QTextBlock();
-    const QTextBlock last = m_isRunning && !m_lastPut.isNull() ? cellHead(m_lastPut.block()) : QTextBlock();
+    const QTextBlock last = (m_isRunning || m_outside) && !m_lastPut.isNull() ? cellHead(m_lastPut.block()) : QTextBlock();
     if (last.isValid()) {
         under = cellEnd(last);
     } else if (running.isValid()) {
@@ -2184,9 +2185,9 @@ QString Editor::putCell(const QString &info, const QString &code, bool *ok)
     c.insertBlock(blockFmt(Code, 0, info), QTextCharFormat());
     c.insertText(code, QTextCharFormat());
     endRunEdit(c, e);
-    if (m_isRunning)
+    if (m_isRunning || m_outside)
         m_lastPut = QTextCursor(doc->findBlock(at + 1));
-    else
+    if (!m_isRunning)
         m_liveSteps = -1;
     emit cellsChanged();
     if (ok)
@@ -2199,24 +2200,123 @@ QString Editor::putCell(const QString &info, const QString &code, bool *ok)
                                  .arg(where, lang, from.section('#', -1), from.section('#', 0, 0))) + "\n";
 }
 
-QString Editor::giveCell(const QString &page, const QString &info, const QString &code, bool *ok)
+QString Editor::editCell(const QString &lang, const QString &was, int nth, const QString &code, bool *ok)
+{
+    if (ok)
+        *ok = false;
+    if (code.trimmed().isEmpty())
+        return tr("Nothing was given for the cell to say.") + "\n";
+    QTextDocument *doc = document();
+    QTextBlock head;
+    int same = 0;
+    for (const QTextBlock &h : cellHeads(doc)) {
+        QString info, text;
+        cellSource(h, &info, &text);
+        if (langName(info) == lang && text == was && same++ == nth)
+            head = h;
+    }
+    if (!head.isValid())
+        return tr("No cell of the document says that now: it was changed since the document was saved. Nothing was changed.") + "\n";
+    QString info, text;
+    cellSource(head, &info, &text);
+    if (!cellState(head).isEmpty())
+        return tr("That cell is running, or waiting to: it was not changed.") + "\n";
+    if (!infoValue(info, QStringLiteral("from")).isEmpty())
+        return tr("That cell follows %1: change the file, and the cell changes with it.")
+                   .arg(infoValue(info, QStringLiteral("from")).section('#', 0, 0)) + "\n";
+    if (code == text) {
+        if (ok)
+            *ok = true;
+        return tr("The cell says that already.") + "\n";
+    }
+
+    const int pos = head.position();
+    QTextCursor c(doc);
+    const RunEdit e = beginRunEdit(c, -1);
+    QTextCharFormat f;
+    if (kindOf(head) == Fold && objectFormat(head, ObjFold, &f)) {
+        f.setProperty(PCode, code);
+        c.setPosition(pos);
+        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        c.setCharFormat(f);
+    } else {
+        const QTextBlock tail = cellTail(head);
+        c.setPosition(pos);
+        c.setPosition(tail.position() + tail.length() - 1, QTextCursor::KeepAnchor);
+        c.insertText(code);
+    }
+    endRunEdit(c, e);
+    if (!m_isRunning)
+        m_liveSteps = -1;
+    // (only now: highlighting inside the edit would keep the page from hearing what changed)
+    if (kindOf(doc->findBlock(pos)) == Code)
+        m_renderer->rehighlightRun(doc->findBlock(pos));
+    viewport()->update();
+    emit cellsChanged();
+    if (ok)
+        *ok = true;
+    return tr("Changed the %1 cell that began \"%2\".").arg(lang, was.section('\n', 0, 0).left(60)) + "\n";
+}
+
+bool Editor::cellInFile(const QString &markdown, int line, QString *lang, QString *code, int *nth)
+{
+    struct Cell { QString lang, code; int from, to; };
+    QVector<Cell> cells;
+    static const QRegularExpression fence(QStringLiteral("^(`{3,}|~{3,})(.*)$"));
+    const QStringList lines = QString(markdown).replace("\r\n", "\n").split('\n');
+    for (int i = 0; i < lines.size(); ++i) {
+        const QRegularExpressionMatch m = fence.match(lines[i]);
+        if (!m.hasMatch())
+            continue;
+        const QString open = m.captured(1);
+        int end = i + 1;        // the line that closes it: as many of the same, or more, and nothing else
+        while (end < lines.size() && !(lines[end].startsWith(open) && lines[end].trimmed().count(open[0]) == lines[end].trimmed().size()))
+            ++end;
+        cells.append({langName(m.captured(2).trimmed()), lines.mid(i + 1, end - i - 1).join('\n'), i + 1, end + 1});
+        i = end;
+    }
+    for (int k = 0; k < cells.size(); ++k) {
+        if (line < cells[k].from || line > cells[k].to)
+            continue;
+        *lang = cells[k].lang;
+        *code = cells[k].code;
+        *nth = 0;
+        for (int j = 0; j < k; ++j)
+            *nth += cells[j].lang == cells[k].lang && cells[j].code == cells[k].code;
+        return true;
+    }
+    return false;
+}
+
+// What a program says at a page's door, and what the page said back (its first character: whether it was done).
+static QString atDoor(const QString &page, const QJsonObject &what, bool *ok)
 {
     if (ok)
         *ok = false;
     QLocalSocket door;
     door.connectToServer(page);
     if (page.isEmpty() || !door.waitForConnected(3000))
-        return tr("The document this cell was run from is not open any more: nothing was put in it.") + "\n";
-    door.write(QJsonDocument(QJsonObject{{"info", info}, {"code", code}}).toJson(QJsonDocument::Compact) + '\n');
+        return Editor::tr("The document this cell was run from is not open any more: nothing was put in it.") + "\n";
+    door.write(QJsonDocument(what).toJson(QJsonDocument::Compact) + '\n');
     QByteArray said;
     while (door.state() != QLocalSocket::UnconnectedState && door.waitForReadyRead(10000))
         said += door.readAll();
     said += door.readAll();
     if (said.size() < 2)
-        return tr("The document did not answer: nothing may have been put in it.") + "\n";
+        return Editor::tr("The document did not answer: nothing may have been put in it.") + "\n";
     if (ok)
         *ok = said.startsWith('+');
-    return QString::fromUtf8(said.mid(1));           // (the first character says whether it is in)
+    return QString::fromUtf8(said.mid(1));
+}
+
+QString Editor::giveCell(const QString &page, const QString &info, const QString &code, bool *ok)
+{
+    return atDoor(page, QJsonObject{{"info", info}, {"code", code}}, ok);
+}
+
+QString Editor::giveEdit(const QString &page, const QString &lang, const QString &was, int nth, const QString &code, bool *ok)
+{
+    return atDoor(page, QJsonObject{{"lang", lang}, {"was", was}, {"nth", nth}, {"code", code}}, ok);
 }
 
 int Editor::relink(const Fetch &fetch, bool quiet, const QTextBlock &only)

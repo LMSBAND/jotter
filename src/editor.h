@@ -107,9 +107,21 @@ public:
     // the cursor stays where it is, nothing runs it, and it is part of the
     // run's own undo step. What to say back to the program; ok: it is in.
     QString putCell(const QString &info, const QString &code, bool *ok = nullptr);
+    // Claude is at work from its window (ClaudePanel), not from a cell: the cells it puts in go one under another,
+    // from the cell the cursor was in, as those of a running cell do from that cell.
+    void askingOutside(bool on) { m_outside = on; m_lastPut = QTextCursor(); }
     bool takesCells = true;     // (false: the file is a program shown as one cell, and a second would be written into it)
     // ...and the program's side of it: a cell given to the page at that door. What the page said back; ok: it was put in.
     static QString giveCell(const QString &page, const QString &info, const QString &code, bool *ok = nullptr);
+    // A cell that is in the document already, given new text (`jotter --edit`). Which one is said by what it
+    // says now: the `nth` (from 0) of the cells of that language whose text is `was`. So a cell that was
+    // changed since whoever asks last read it is left alone. Not the running cell, nor one that follows a file.
+    QString editCell(const QString &lang, const QString &was, int nth, const QString &code, bool *ok = nullptr);
+    static QString giveEdit(const QString &page, const QString &lang, const QString &was, int nth, const QString &code,
+                            bool *ok = nullptr);
+    // The cell that `line` (from 1) is in, in a document's file: its language and text, and which of the
+    // cells that say the same it is. False: no cell is at that line.
+    static bool cellInFile(const QString &markdown, int line, QString *lang, QString *code, int *nth);
 
     // ---- the storyboard: frames to doodle in, each belonging to a line ------
     struct Board { QTextBlock block; QString drawing; };
@@ -171,6 +183,7 @@ public slots:
 signals:
     void status(const QString &message);
     void cellsChanged();                    // something started or stopped running
+    void asked();                           // a claude cell was sent: the window saves, so Claude reads the document as it is
     void faceChanged();                     // the document's text face is another one now, or it became a script (or no longer is)
     void zoomRequested(int steps);          // Ctrl+wheel
     void filesDropped(const QStringList &paths);    // Markdown/text files dropped or pasted onto the page
@@ -317,6 +330,7 @@ private:
     QString m_asked;                                // ...this was asked in it...
     QString m_saidBefore;                           // ...and this was said under it already
     QTextCursor m_lastPut;                          // in the cell that was last given to the page in this run (putCell); null: none yet
+    bool m_outside = false;                         // (askingOutside)
     QLocalServer *m_door = nullptr;                 // where `jotter --put` reaches this page
     struct Picked;                                  // what is selected, as what a variable would stand for
     bool pickVariable(Picked *p, QString *why) const;

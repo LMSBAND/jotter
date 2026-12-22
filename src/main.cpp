@@ -64,6 +64,9 @@ int main(int argc, char **argv)
                         "           from a cell of an open document: a cell put into that document, under it.\n"
                         "           A function of a learned folder, by its name or its place (the cell then\n"
                         "           follows its file); or a file's text, or text on standard input.\n"
+                        "       jotter --edit doc.md:line file\n"
+                        "           from a cell of an open document: the cell at that line of the document's\n"
+                        "           file is given the text of the file. Not if it was changed since the save.\n"
                         "       jotter --pdf file.md out.pdf [a4|letter]\n"
                         "           the document printed to a PDF, as Export as PDF does, with no window.\n");
             return 0;
@@ -158,6 +161,45 @@ int main(int argc, char **argv)
             std::fputs(said.toUtf8().constData(), stdout);
             return ok ? 0 : 1;
         }
+    }
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--edit"))
+            continue;
+        QCoreApplication app(argc, argv);
+        const QString where = i + 1 < argc ? QString::fromLocal8Bit(argv[i + 1]) : QString();
+        const QString with = i + 2 < argc ? QString::fromLocal8Bit(argv[i + 2]) : QString();
+        const QString page = qEnvironmentVariable("JOTTER_PAGE");
+        static const QRegularExpression place(QStringLiteral(R"(^(.+):(\d+)$)"));
+        const QRegularExpressionMatch m = place.match(where);
+        QFile doc(m.captured(1)), text(with);
+        if (!m.hasMatch() || with.isEmpty()) {
+            std::fputs("usage: jotter --edit doc.md:line file\n", stdout);
+            return 2;
+        }
+        if (page.isEmpty()) {
+            std::fputs("jotter --edit is for a cell of a document open in Jotter: there is no document here to change.\n", stdout);
+            return 2;
+        }
+        if (!doc.open(QIODevice::ReadOnly) || !text.open(QIODevice::ReadOnly)) {
+            std::printf("%s cannot be read.\n", qPrintable(doc.isOpen() ? with : m.captured(1)));
+            return 1;
+        }
+        QString lang, was, code = QString::fromUtf8(text.readAll()).replace("\r\n", "\n");
+        while (code.endsWith('\n'))
+            code.chop(1);
+        int nth = 0;
+        if (!jot::Editor::cellInFile(QString::fromUtf8(doc.readAll()), m.captured(2).toInt(), &lang, &was, &nth)) {
+            std::printf("There is no cell at line %s of %s.\n", qPrintable(m.captured(2)), qPrintable(m.captured(1)));
+            return 1;
+        }
+        bool ok = false;
+        const QString said = jot::Editor::giveEdit(page, lang, was, nth, code, &ok);
+        // (as --put: a file Claude wrote for this, in the folder that is for it)
+        const QString cells = qEnvironmentVariable("JOTTER_CELLS"), path = QFileInfo(with).absoluteFilePath();
+        if (ok && !cells.isEmpty() && QDir::cleanPath(path).startsWith(QDir::cleanPath(cells) + "/"))
+            QFile::remove(path);
+        std::fputs(said.toUtf8().constData(), stdout);
+        return ok ? 0 : 1;
     }
     if (jot::isAskpassCall(argc, argv))
         return jot::askpassMain(argc, argv);    // a cell's ssh (or git, or sudo -A) wants a password

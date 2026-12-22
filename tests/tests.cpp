@@ -1,6 +1,7 @@
 // Jotter's tests: one plain executable, no framework.
 //   jotter-tests            run everything
 //   jotter-tests markdown   run the tests whose name contains "markdown"
+#include "claudepanel.h"
 #include "assets.h"
 #include "editor.h"
 #include "exporter.h"
@@ -5217,6 +5218,17 @@ static void test_recall()
 
 // A claude cell: what it says is put to Claude Code, which answers under it.
 // (Claude Code here is a script that says what the real one was heard to say.)
+// The curiosity file's entries, as Claude's window lists them when Jotter starts.
+static void test_ideas()
+{
+    CHECK(ClaudePanel::ideas("# Curiosity\n\nWhat they would like to work on.\n").isEmpty());
+    const QStringList all = ClaudePanel::ideas("# Curiosity\n\n## 2026-12-22 15:48 \u00b7 montysai \u00b7 A wall\n\nFound it.\n\n"
+                                               "Would like to: log it.\n\n## 2026-12-22 16:10 \u00b7 giglog \u00b7 No wish\n\nText.\n");
+    CHECK_EQ(all.size(), 2);
+    CHECK_EQ(all.value(0), QString::fromUtf8("2026-12-22 15:48 \u00b7 montysai \u00b7 A wall\n  Would like to: log it."));
+    CHECK_EQ(all.value(1), QString::fromUtf8("2026-12-22 16:10 \u00b7 giglog \u00b7 No wish"));
+}
+
 static void test_claude()
 {
 #ifndef Q_OS_WIN
@@ -5331,12 +5343,14 @@ static void test_claude()
         CHECK(run("claude doc=\"/home/me/notes.md\"", "Write me one."));
         args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
         CHECK_EQ(args.value(args.indexOf("--allowedTools") + 4), QString("Bash(jotter --put *)"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 5), QString("Bash(jotter --edit *)"));     // ...and change one that is there
         // ...whose text, where it wrote it, it writes as a file in a folder that is for that: the one place it may write unasked
-        const QString rule = args.value(args.indexOf("--allowedTools") + 5);
+        const QString rule = args.value(args.indexOf("--allowedTools") + 6);
         CHECK(rule.startsWith("Edit(//") && rule.endsWith("/**)") && rule.contains("/jotter-cells-"));
         const QString cellsDir = rule.mid(6, rule.size() - 10);
         CHECK(QFileInfo(cellsDir).isDir());
-        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 6), QString("--append-system-prompt"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 7), QString("--append-system-prompt"));
+        CHECK(slurp("args.txt").contains("`jotter --edit DOC:LINE FILE`"));
         CHECK(slurp("args.txt").contains("`jotter --put NAME`") && slurp("args.txt").contains("to a file in the folder " + cellsDir + ","));
         CHECK(run("sh", "printf %s \"$JOTTER_CELLS\""));        // (a claude cell's own: no other cell is told of it)
         CHECK(results.last().items.isEmpty());
@@ -5583,6 +5597,91 @@ static void test_claude()
         CHECK_EQ(t.md(), stopped);
         CHECK(Editor::giveCell("no-such-page", "python", "c = 3", &given).contains("not open any more") && !given);
         qunsetenv("SAY");
+    }
+
+    // a cell that is there given new text (`jotter --edit`): the one that says what the document's file says at that line
+    {
+        Typist t;
+        auto until = [&](const std::function<bool()> &done) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!done() && timer.elapsed() < 20000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return done();
+        };
+        const QString file = "Notes.\n\n```python\nx = 1\n```\n\n```output\n1\n```\n\n```bash\necho hi\n```\n\n```python\nx = 1\n```\n\nMore.\n";
+        QString lang, was;
+        int nth = -1;
+        CHECK(!Editor::cellInFile(file, 1, &lang, &was, &nth));         // text, not a cell
+        CHECK(Editor::cellInFile(file, 4, &lang, &was, &nth));
+        CHECK(lang == "python" && was == "x = 1" && nth == 0);
+        CHECK(Editor::cellInFile(file, 8, &lang, &was, &nth) && lang == "output" && was == "1");
+        CHECK(Editor::cellInFile(file, 11, &lang, &was, &nth) && lang == "bash" && was == "echo hi" && nth == 0);
+        CHECK(Editor::cellInFile(file, 17, &lang, &was, &nth));         // (its closing fence is of it too)
+        CHECK(lang == "python" && was == "x = 1" && nth == 1);          // the second of two that say the same
+        CHECK(!Editor::cellInFile(file, 19, &lang, &was, &nth));
+
+        t.ed.loadMarkdown(file);
+        const int cursor = t.ed.textCursor().position();
+        bool in = false;
+        QString said = t.ed.editCell("python", "x = 1", 1, "x = 2\ny = 3", &in);
+        CHECK(in);
+        CHECK_EQ(said, QString("Changed the python cell that began \"x = 1\".\n"));
+        const QString edited = "Notes.\n\n```python\nx = 1\n```\n\n```output\n1\n```\n\n```bash\necho hi\n```\n\n```python\nx = 2\ny = 3\n```\n\nMore.\n";
+        CHECK_EQ(t.md(), edited);
+        CHECK_EQ(t.ed.textCursor().position(), cursor);
+        CHECK(t.tidy());
+        CHECK(t.ed.editCell("python", "x = 1", 1, "z = 9", &in).startsWith("No cell of the document says that now") && !in);
+        CHECK(t.ed.editCell("bash", "x = 1", 0, "z = 9", &in).startsWith("No cell of the document says that now") && !in);
+        CHECK(t.ed.editCell("output", "1", 0, "2", &in).startsWith("No cell of the document says that now") && !in);    // what a cell printed is not a cell
+        CHECK(t.ed.editCell("bash", "echo hi", 0, " \n", &in).startsWith("Nothing was given") && !in);
+        CHECK(t.ed.editCell("bash", "echo hi", 0, "echo hi", &in).startsWith("The cell says that already") && in);
+        CHECK_EQ(t.md(), edited);
+        t.ed.undoStep();                                // one Undo takes the change out
+        CHECK_EQ(t.md(), file);
+
+        // a cell that follows a file is changed there
+        t.ed.loadMarkdown("```python from=\"work/lib.py#clamp\" at=\"1c9f02ab\"\ndef clamp(x):\n    return x\n```\n");
+        CHECK(t.ed.editCell("python", "def clamp(x):\n    return x", 0, "pass", &in).startsWith("That cell follows work/lib.py") && !in);
+
+        // a hidden cell: its text changes behind its pill
+        t.ed.loadMarkdown("```python\nx = 1\n```\n\nEnd.\n");
+        t.ed.foldAll(true);
+        CHECK(t.ed.editCell("python", "x = 1", 0, "x = 5", &in).startsWith("Changed the python cell") && in);
+        t.ed.foldAll(false);
+        CHECK(t.md().contains("```python\nx = 5\n```"));
+
+        // from a claude cell, through the page's door: asking says so (the window saves then), and the running cell is left alone
+        const QString asked = "```python\na = 1\n```\n\n```claude\nTake your time.\n```\n\nAfter.\n";
+        t.ed.loadMarkdown(asked);
+        int asks = 0;
+        QObject::connect(&t.ed, &Editor::asked, &t.ed, [&asks] { ++asks; });
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(1)));
+        qputenv("SAY", "slow");
+        t.ed.runCell(false);
+        CHECK(t.ed.cellBusy());
+        CHECK_EQ(asks, 1);
+        QTest::qWait(300);
+        QString heard;
+        bool given = false;
+        std::atomic<bool> back{false};
+        std::thread program([&] {
+            heard = Editor::giveEdit(t.ed.kernel()->page, "python", "a = 1", 0, "a = 2", &given);
+            back = true;
+        });
+        CHECK(until([&] { return back.load(); }));
+        program.join();
+        CHECK(given);
+        CHECK_EQ(heard, QString("Changed the python cell that began \"a = 1\".\n"));
+        CHECK(t.md().startsWith("```python\na = 2\n```\n\n```claude\n\n```\n\n```response\n> Take your time.\n```\n"));
+        CHECK(t.ed.editCell("claude", "", 0, "Something else", &in).startsWith("That cell is running") && !in);
+        t.ed.interrupt();
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        CHECK(t.tidy());
+        t.ed.undoStep();                                // one Undo: the answer and the change go
+        CHECK_EQ(t.md(), asked);
+        qunsetenv("SAY");
+        CHECK_EQ(asks, 1);
     }
     qunsetenv("JOTTER_CLAUDE");
 #endif
@@ -6082,6 +6181,7 @@ int main(int argc, char **argv)
         {"file_cells", test_file_cells},
         {"recall", test_recall},
         {"claude", test_claude},
+        {"ideas", test_ideas},
         {"frozen", test_frozen},
         {"pip", test_pip},
         {"r", test_r},

@@ -1342,20 +1342,19 @@ void Kernel::runClaude(Job *job)
     if (!jotter.isEmpty()) {
         args << "--allowedTools" << "Bash(jotter --seen)" << "Bash(jotter --seen *)" << "Bash(jotter --help)";
         if (puts)
-            args << "Bash(jotter --put *)";
+            args << "Bash(jotter --put *)" << "Bash(jotter --edit *)";
         if (!cells.isEmpty())
             args << "Edit(/" + (cells.startsWith('/') ? cells : "/" + cells) + "/**)";
     }
-    args << "--append-system-prompt"
-         << QStringLiteral("You are being run from a code cell in Jotter, a word processor with runnable code cells%1. "
+    QString prompt = QStringLiteral("You are being run from a code cell in Jotter, a word processor with runnable code cells%1. "
                            "What the cell says is what you are asked; your working folder is the document's. "
                            "Your reply is shown under the cell as plain text, so write it plain: short paragraphs and "
                            "simple lists, no Markdown headings or tables. Name a place in a file as path:line.%2%3")
                 .arg(doc.isEmpty() ? QString() : QStringLiteral(", in the document ") + doc,
                      doc.isEmpty() ? QString()
                                    : QStringLiteral(" Do not change that document's own file: it is open in Jotter, which does not "
-                                                    "see changes made to it from outside and would write over them. Say what you "
-                                                    "would change in it instead."),
+                                                    "see changes made to it from outside and would write over them. The file was "
+                                                    "saved as you were asked, so it says what the document says."),
                      jotter.isEmpty() ? QString()
                                       : QStringLiteral(" Jotter remembers the code of folders its user had it learn, and recognises "
                                                        "code it has seen there even with every name changed. Ask it with the "
@@ -1378,9 +1377,27 @@ void Kernel::runClaude(Job *job)
                                                                  "(cell.py), and then run `jotter --put` with that file's path: the "
                                                                  "text goes in exactly as written, and the file is taken away. Do not "
                                                                  "pass code in the command itself. Each call is one cell; they go in, "
-                                                                 "in order, and nothing runs them. Say in a line what you put in.")
+                                                                 "in order, and nothing runs them. Say in a line what you put in. "
+                                                                 "To change a cell that is in the document already, write its new "
+                                                                 "text to a file in that folder in the same way and run `jotter "
+                                                                 "--edit DOC:LINE FILE`, where LINE is any line of the cell in the "
+                                                                 "document's file: the cell's whole text becomes the file's. A cell "
+                                                                 "that was changed since the document was saved is left alone (so a "
+                                                                 "cell is changed once in an answer), as is the running one. Text "
+                                                                 "that is not in a cell you cannot change: say what you would.")
                                                       .arg(cells)
                                                  : QString()));
+    if (!infoValue(job->info, "panel").isEmpty()) {
+        // Asked from the window beside the document (ClaudePanel), not from a cell of it: nothing it says goes into
+        // the document, so what is wanted there it has to put there.
+        prompt.replace("from a code cell in Jotter", "from a window of your own beside a document open in Jotter");
+        prompt.replace("What the cell says is what you are asked", "What is typed in that window is what you are asked");
+        prompt.replace("shown under the cell as plain text", "shown in that window, not in the document, as plain text");
+        prompt.replace("as a cell of its own, under this one,", "as a cell of its own, under the cell the cursor is in,");
+        prompt += QStringLiteral(" You work on the document: what is asked for is to end up in it, as cells put in or changed, "
+                                 "and your reply says in a line or two what you did there.");
+    }
+    args << "--append-system-prompt" << prompt;
 
     m_onceOut.clear();
     m_claudeBuf.clear();

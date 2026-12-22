@@ -111,7 +111,10 @@ Editor::Editor(QWidget *parent) : QTextEdit(parent), theme(Theme::systemIsDark()
                 const QJsonObject cell = QJsonDocument::fromJson(given->left(end)).object();
                 given->clear();
                 bool in = false;
-                const QString said = putCell(cell.value("info").toString(), cell.value("code").toString(), &in);
+                const QString said = cell.contains("was")
+                    ? editCell(cell.value("lang").toString(), cell.value("was").toString(), cell.value("nth").toInt(),
+                               cell.value("code").toString(), &in)
+                    : putCell(cell.value("info").toString(), cell.value("code").toString(), &in);
                 asker->write((in ? "+" : "-") + said.toUtf8());
                 asker->flush();
                 asker->disconnectFromServer();

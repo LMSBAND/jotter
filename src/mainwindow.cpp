@@ -1,5 +1,7 @@
 #include "mainwindow.h"
 
+#include "claudepanel.h"
+
 #include "editor.h"
 #include "exporter.h"
 #include "history.h"
@@ -27,6 +29,7 @@
 #include <QThread>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFontInfo>
@@ -57,6 +60,7 @@
 #include <QShortcut>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QStatusBar>
 #include <QStylePainter>
 #include <QTableWidget>
@@ -308,6 +312,11 @@ MainWindow::MainWindow()
     connect(m_editor, &QTextEdit::cursorPositionChanged, this, &MainWindow::updateState);
     connect(m_editor, &QTextEdit::currentCharFormatChanged, this, &MainWindow::updateState);
     connect(m_editor, &Editor::cellsChanged, this, &MainWindow::updateState);
+    // Claude reads the document from its file: what it is asked about is in it. (A document with no file yet is not asked where to put one.)
+    connect(m_editor, &Editor::asked, this, [this] {
+        if (!m_path.isEmpty() && m_program.isEmpty() && m_editor->document()->isModified())
+            save();
+    }, Qt::QueuedConnection);
     connect(m_editor->document(), &QTextDocument::contentsChanged, this, &MainWindow::updateState);     // (Tab in a script changes what a line is)
     connect(m_editor, &Editor::faceChanged, this, &MainWindow::updateFace);
     connect(m_editor, &Editor::status, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
@@ -774,6 +783,59 @@ void MainWindow::buildUi()
     }
     QAction *shortcuts = view->addAction(QString());        // the list down the left side (set up below)
     QAction *libraries = view->addAction(QString());        // ...and the one down the right
+    // Claude in a window of its own: it works on the document from there, and what is said stays out of the document.
+    QAction *claudeShown = view->addAction(tr("&Claude"));
+    claudeShown->setCheckable(true);
+    claudeShown->setShortcut(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_A));
+    m_claude = new QDockWidget(tr("Claude"), this);
+    m_claude->setObjectName("claude");
+    m_claude->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+    m_claude->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_claudePanel = new ClaudePanel(m_claude);
+    m_claude->setWidget(m_claudePanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_claude);
+    m_claude->setFloating(true);            // a window of its own to begin with; dragged to a side, it stays there
+    m_claude->resize(460, 560);
+    m_claude->hide();
+    connect(claudeShown, &QAction::triggered, this, [this](bool on) {
+        m_claude->setVisible(on);
+        if (on) {
+            m_claude->raise();
+            m_claude->activateWindow();
+            m_claudePanel->typeIn();
+        }
+    });
+    connect(m_claude, &QDockWidget::visibilityChanged, claudeShown, [this, claudeShown] { claudeShown->setChecked(!m_claude->isHidden()); });
+    connect(m_claudePanel, &ClaudePanel::asking, this, [this](const QString &text) {
+        // (as for a claude cell: it reads the document from its file)
+        if (!m_path.isEmpty() && m_program.isEmpty() && m_editor->document()->isModified())
+            save();
+        Kernel *own = m_claudePanel->kernel();
+        own->page = m_editor->kernel()->page;
+        own->claudeMode = m_editor->kernel()->claudeMode;
+        m_editor->askingOutside(true);
+        const AssetStore &store = m_editor->store();
+        m_claudePanel->ask(text, store.docPath, store.docPath.isEmpty() ? QDir::homePath() : store.docDir(), store.writeDir());
+    });
+    connect(m_claudePanel, &ClaudePanel::done, this, [this] { m_editor->askingOutside(false); });
+    // What the curiosity searches of the repos wrote since it was last shown (~/curiosity/curiosity.md,
+    // or the file "ideas" in the settings names): listed in Claude's window as Jotter starts.
+    if (!QStandardPaths::isTestModeEnabled())
+        QTimer::singleShot(0, this, [this] {
+            QFile file(m_settings.value("ideas", QDir::homePath() + "/curiosity/curiosity.md").toString());
+            if (!file.open(QIODevice::ReadOnly))
+                return;
+            const QStringList all = ClaudePanel::ideas(QString::fromUtf8(file.readAll()));
+            int seen = m_settings.value("ideasSeen", 0).toInt();
+            if (seen > all.size())
+                seen = 0;       // (the file was started again)
+            if (seen == all.size())
+                return;
+            m_settings.setValue("ideasSeen", all.size());
+            m_settings.sync();
+            m_claudePanel->note(tr("New from the curiosity searches (%1):").arg(all.size() - seen) + "\n\n" + all.mid(seen).join("\n\n"));
+            m_claude->show();
+        });
     QAction *folders = view->addAction(QString());          // ...and the learned folders, down the left as well
     QAction *wordsShown = view->addAction(QString());       // ...and the thesaurus and rhymes, down the right
     wordsShown->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_F7));
@@ -2112,6 +2174,8 @@ void MainWindow::open(const QString &path)
         return;         // taken in the moment since it was asked about
     m_path = QFileInfo(path).absoluteFilePath();
     m_shown.clear();
+    if (m_claudePanel)
+        m_claudePanel->forget();        // another document: what was said was about the one before
     m_editor->loadMarkdown(text, m_path);
     m_toldMissing = false;
     if (m_program.isEmpty() && relink(false))
@@ -2413,6 +2477,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     clearRecovery();
     delete m_claim;         // the file is nobody's now
     m_claim = nullptr;
+    m_claudePanel->kernel()->shutdown();
     m_editor->kernel()->shutdown();
     m_editor->store().tidy();
     e->accept();

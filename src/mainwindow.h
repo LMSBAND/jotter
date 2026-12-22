@@ -24,6 +24,7 @@ class QTextBrowser;
 
 namespace jot {
 
+class ClaudePanel;
 class Editor;
 class Storyboard;
 
@@ -167,6 +168,8 @@ private:
     QTreeWidget *m_folderTree = nullptr;
     QString m_foldersShown;             // what the tree was made from: it is made again when that is not what is learned now
     void fillFolders();
+    QDockWidget *m_claude = nullptr;    // Claude's own window, beside the document: View > Claude
+    ClaudePanel *m_claudePanel = nullptr;
     QDockWidget *m_thesaurus = nullptr; // the thesaurus and rhymes for a word: View > Thesaurus && Rhymes
     QLineEdit *m_wordFind = nullptr;
     QTreeWidget *m_wordTree = nullptr;
