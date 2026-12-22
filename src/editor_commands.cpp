@@ -13,6 +13,9 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
+#include <QSaveFile>
+#include <QFileDialog>
 #include <QHash>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -636,6 +639,332 @@ bool Editor::isTextFile(const QString &path)
 }
 
 QString Editor::fileLanguage(const QString &path) { return jot::fileLanguage(path); }
+
+// ---- a cell's code, frozen as a file ------------------------------------------------
+
+QString Editor::frozenSuffix(const QString &lang)
+{
+    if (lang == "bash" || lang == "sh" || lang == "zsh")
+        return QStringLiteral(".sh");
+    return Kernel::sessionOf(lang) == "python" && lang != "sql" ? QStringLiteral(".py") : QString();
+}
+
+// A file's name as a cell names it: from the folder the cell runs in, where the file is in there.
+static QString namedFrom(const QString &cwd, const QString &path, bool *inside = nullptr)
+{
+    const QString rel = QDir(cwd).relativeFilePath(path);
+    const bool in = !rel.startsWith("..") && !QDir::isAbsolutePath(rel);
+    if (inside)
+        *inside = in;
+    return QDir::fromNativeSeparators(in ? rel : path);
+}
+
+// ...and between double quotes, in a language that has \ for what would end them.
+static QString quoted(QString text)
+{
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+}
+
+bool Editor::freezeCell(const QTextBlock &head, const QString &path, QString *why)
+{
+    QString info, code;
+    if (head.isValid())
+        cellSource(head, &info, &code);
+    const QString lang = langName(info), suffix = frozenSuffix(lang);
+    if (suffix.isEmpty()) {
+        *why = tr("A bash or a Python cell can be frozen as a file: put the cursor in one.");
+        return false;
+    }
+    if (code.trimmed().isEmpty()) {
+        *why = tr("There is nothing in the cell to freeze.");
+        return false;
+    }
+    if (cellBusy()) {
+        *why = tr("A cell is running: freeze this one when it is done.");
+        return false;
+    }
+    const bool shell = suffix == ".sh";
+    QString text = code + (code.endsWith('\n') ? "" : "\n");
+    if (shell && !text.startsWith("#!"))
+        text = "#!/usr/bin/env " + lang + "\n" + text;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) < 0 || !file.commit()) {
+        *why = tr("Could not write %1: %2").arg(QDir::toNativeSeparators(path), file.errorString());
+        return false;
+    }
+    if (shell)
+        QFile::setPermissions(path, QFile::permissions(path) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
+    bool inside = false;
+    const QString name = namedFrom(m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir(), path, &inside);
+    // what runs it: the script itself; in Python `%run`, which Jotter's Python runs as it would the cell (in
+    // the session, the last line's value shown), so that the cell does what it did
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_./+-]+$"));
+    const QString call = !shell ? "%run " + (plain.match(name).hasMatch() ? name : "\"" + name + "\"")
+                       : plain.match(name).hasMatch() ? (inside ? "./" + name : name)
+                                                       : "'" + QString(inside ? "./" + name : name).replace("'", "'\\''") + "'";
+    relink([&call](const QString &was, const QString &, QString *now, QString *is) {
+        *now = was;
+        for (const char *key : {"from", "n", "repo", "at"})     // (a linked cell's file is this one now, and it is not followed)
+            *now = withInfoValue(*now, QString::fromLatin1(key), QString());
+        *is = call;
+        return true;
+    }, false, head);
+    return true;
+}
+
+void Editor::freeze()
+{
+    const QTextBlock head = cellHead(textCursor().block());
+    QString info, code, why;
+    if (head.isValid())
+        cellSource(head, &info, &code);
+    const QString suffix = frozenSuffix(langName(info));
+    if (suffix.isEmpty() || code.trimmed().isEmpty()) {
+        freezeCell(head, QString(), &why);              // (says what is wrong)
+        emit status(why);
+        return;
+    }
+    const QString dir = m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir();
+    const QString path = QFileDialog::getSaveFileName(this, tr("Freeze the Cell as a File"), dir + "/cell" + suffix,
+                                                      suffix == ".sh" ? tr("Shell scripts (*.sh);;All files (*)") : tr("Python (*.py);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    if (freezeCell(head, path, &why))
+        emit status(tr("The cell's code is %1 now, and the cell runs it. Right-click its name to edit it.").arg(QFileInfo(path).fileName()));
+    else
+        emit status(why);
+}
+
+// ---- what is selected, as an environment variable ---------------------------------
+
+QString Editor::variableRead(const QString &lang, const QString &name)
+{
+    if (lang == "bash" || lang == "sh" || lang == "zsh")
+        return "$" + name;
+    if (Kernel::sessionOf(lang) == "python" && lang != "sql")
+        return "os.environ[\"" + name + "\"]";
+    if (lang == "r")
+        return "Sys.getenv(\"" + name + "\")";
+    if (lang == "javascript" || lang == "js" || lang == "node")
+        return "process.env." + name;
+    if (lang == "ruby")
+        return "ENV[\"" + name + "\"]";
+    if (lang == "perl")
+        return "$ENV{" + name + "}";
+    if (lang == "lua")
+        return "os.getenv(\"" + name + "\")";
+    if (lang == "powershell" || lang == "ps1" || lang == "pwsh")
+        return "$env:" + name;
+    if (lang == "batch" || lang == "bat" || lang == "cmd")
+        return "%" + name + "%";
+    return QString();
+}
+
+// What is selected, in one line of a cell's code. Where it is in a piece of
+// quoted text, that piece: from its opening quote to its closing one.
+struct Editor::Picked {
+    QTextBlock block;
+    QString lang, value;
+    int from = 0, to = 0;       // the selection, in the line
+    QChar quote;                // the quotes it is between (null: none)
+    int open = -1, close = -1;  // ...and where they are
+    QString prefix;             // letters right before the opening quote (Python's f, r, b)
+};
+
+bool Editor::pickVariable(Picked *p, QString *why) const
+{
+    const QTextCursor c = textCursor();
+    const QTextBlock block = document()->findBlock(c.selectionStart());
+    if (!c.hasSelection() || kindOf(block) != Code || document()->findBlock(c.selectionEnd()) != block) {
+        *why = tr("Select, in one line of a cell's code, what is to be an environment variable.");
+        return false;
+    }
+    p->block = block;
+    p->lang = langName(langOf(block));
+    if (variableRead(p->lang, "X").isEmpty()) {
+        *why = p->lang.isEmpty() ? tr("Give the cell a language first (click its tag).")
+                                 : tr("Jotter does not know how a %1 cell reads an environment variable.").arg(p->lang);
+        return false;
+    }
+    const QString line = block.text();
+    p->from = c.selectionStart() - block.position();
+    p->to = c.selectionEnd() - block.position();
+    // the quoted text it starts in, if it starts in one
+    const bool ticks = p->lang == "javascript" || p->lang == "js" || p->lang == "node";
+    const bool escapes = !(p->lang == "batch" || p->lang == "bat" || p->lang == "cmd");     // (\ before a quote keeps it from ending the text)
+    auto isQuote = [&](QChar ch) { return ch == '"' || ch == '\'' || (ticks && ch == '`'); };
+    QChar in;
+    int open = -1;
+    for (int i = 0; i < p->from; ++i) {
+        const QChar ch = line[i];
+        if (in.isNull()) {
+            if (isQuote(ch)) {
+                in = ch;
+                open = i;
+            }
+        } else if (ch == '\\' && escapes && !(in == '\'' && frozenSuffix(p->lang) == ".sh")) {
+            ++i;
+        } else if (ch == in) {
+            in = QChar();
+        }
+    }
+    // (or it is the whole of one, quotes and all)
+    if (in.isNull() && p->to - p->from >= 2 && isQuote(line[p->from]) && line[p->to - 1] == line[p->from]
+        && !line.mid(p->from + 1, p->to - p->from - 2).contains(line[p->from])) {
+        in = line[p->from];
+        open = p->from;
+        ++p->from;
+        --p->to;
+    }
+    if (!in.isNull()) {
+        int close = -1;
+        for (int i = p->from; i < line.size(); ++i) {
+            if (line[i] == '\\' && escapes && !(in == '\'' && frozenSuffix(p->lang) == ".sh"))
+                ++i;
+            else if (line[i] == in) {
+                close = i;
+                break;
+            }
+        }
+        if (close < 0 || p->to > close) {
+            *why = tr("What is selected runs past the end of the quoted text it starts in.");
+            return false;
+        }
+        p->quote = in;
+        p->open = open;
+        p->close = close;
+        int start = open;
+        while (start > 0 && line[start - 1].isLetter())
+            --start;
+        if (Kernel::sessionOf(p->lang) == "python" && open - start <= 2)
+            p->prefix = line.mid(start, open - start);
+    }
+    p->value = line.mid(p->from, p->to - p->from);
+    if (p->value.trimmed().isEmpty()) {
+        *why = tr("There is nothing selected to make a variable of.");
+        return false;
+    }
+    return true;
+}
+
+bool Editor::variableValue(QString *value, QString *why) const
+{
+    Picked p;
+    if (!pickVariable(&p, why))
+        return false;
+    *value = p.value;
+    return true;
+}
+
+bool Editor::swapForVariable(const QString &name, QString *why)
+{
+    Picked p;
+    if (!pickVariable(&p, why))
+        return false;
+    const QString line = p.block.text(), lang = p.lang;
+    const bool shell = frozenSuffix(lang) == ".sh";
+    const bool power = lang == "powershell" || lang == "ps1" || lang == "pwsh";
+    const bool batch = lang == "batch" || lang == "bat" || lang == "cmd";
+    QString read = variableRead(lang, name);
+    int from = p.from, to = p.to;       // what is replaced, in the line
+    QString with;
+    if (batch) {
+        with = read;                    // (%NAME% is put in before the line is read at all)
+    } else if (shell || power) {
+        // a variable is read inside double quotes, and not inside single ones
+        const QChar next = to < line.size() ? line[to] : QChar();
+        if (shell && (next.isLetterOrNumber() || next == '_'))
+            read = "${" + name + "}";
+        if (power && !p.quote.isNull() && to < p.close)
+            read = "$(" + read + ")";
+        if (p.quote == '\'') {
+            const bool whole = from == p.open + 1 && to == p.close;
+            from = whole ? p.open : from;
+            to = whole ? p.close + 1 : to;
+            with = whole ? "\"" + read + "\"" : (shell ? "'\"" + read + "\"'" : "' + " + read + " + '");
+        } else {
+            with = read;
+        }
+    } else if (p.quote.isNull()) {
+        with = read;
+    } else if (p.quote == '`') {
+        with = "${" + read + "}";       // (JavaScript's own way, in text between backticks)
+    } else {
+        // the quoted text becomes its pieces: what was before, the variable, what was after
+        const QString q = p.prefix + p.quote, before = line.mid(p.open + 1, from - p.open - 1), after = line.mid(to, p.close - to);
+        QStringList pieces;
+        if (!before.isEmpty())
+            pieces << q + before + p.quote;
+        pieces << read;
+        if (!after.isEmpty())
+            pieces << q + after + p.quote;
+        with = lang == "r" ? (pieces.size() > 1 ? "paste0(" + pieces.join(", ") + ")" : read)
+                           : pieces.join(lang == "perl" ? " . " : lang == "lua" ? " .. " : " + ");
+        from = p.open - p.prefix.size();
+        to = p.close + 1;
+    }
+    QTextCursor c(document());
+    c.beginEditBlock();
+    c.setPosition(p.block.position() + from);
+    c.setPosition(p.block.position() + to, QTextCursor::KeepAnchor);
+    c.insertText(with);
+    const int end = c.position();
+    int added = 0;
+    if (Kernel::sessionOf(lang) == "python") {
+        // os has to be there to be asked
+        QString info, code;
+        const QTextBlock head = cellHead(c.block());
+        cellSource(head, &info, &code);
+        static const QRegularExpression has(QStringLiteral(R"((?:^|\n)\s*(?:import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*os\b|from\s+os\s+import\b))"));
+        if (!has.match(code).hasMatch()) {
+            c.setPosition(head.position());
+            c.insertText("import os\n");
+            added = 10;
+        }
+    }
+    c.setPosition(end + added);
+    c.endEditBlock();
+    setTextCursor(c);
+    return true;
+}
+
+// ---- a file of data, read into a data frame -----------------------------------------
+
+bool Editor::isData(const QString &path)
+{
+    static const QStringList suffixes = {"csv", "tsv", "tab", "xlsx", "xls", "xlsm"};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+void Editor::insertDataCell(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QString file = quoted(namedFrom(m_store.docPath.isEmpty() ? QDir::homePath() : m_store.docDir(), QFileInfo(path).absoluteFilePath()));
+    // what it is called: the file's name, as far as that is a name
+    static const QRegularExpression other(QStringLiteral("[^A-Za-z0-9_]+"));
+    static const QSet<QString> taken = {"as", "class", "def", "for", "if", "in", "is", "not", "or", "and", "from", "import", "pass", "try",
+                                        "with", "while", "lambda", "data", "list", "dict", "str", "int", "type", "function", "repeat", "next"};
+    QString name = QFileInfo(path).completeBaseName().toLower().replace(other, "_");
+    while (name.startsWith('_'))
+        name.remove(0, 1);
+    while (name.endsWith('_'))
+        name.chop(1);
+    if (name.isEmpty() || name[0].isDigit() || taken.contains(name))
+        name = "df";
+    // in R where the cursor's cell is R (or the last one made was), in Python otherwise
+    QString info, code;
+    const QTextBlock head = cellHead(textCursor().block());
+    if (head.isValid())
+        cellSource(head, &info, &code);
+    const bool excel = suffix.startsWith("xls"), tabs = suffix == "tsv" || suffix == "tab";
+    if ((head.isValid() ? langName(info) : m_lastLang) == "r") {
+        const QString read = excel ? "readxl::read_excel(%1)" : tabs ? "read.delim(%1)" : "read.csv(%1)";
+        insertCell(name + " <- " + read.arg(file) + "\nhead(" + name + ")", "r", true);
+    } else {
+        const QString read = excel ? "pd.read_excel(%1)" : tabs ? "pd.read_csv(%1, sep=\"\\t\")" : "pd.read_csv(%1)";
+        insertCell("import pandas as pd\n\n" + name + " = " + read.arg(file) + "\n" + name + ".head()", "python", true);
+    }
+}
 
 // A file's text as a cell of its own, below the cell the cursor is in: to read, to change, to run.
 void Editor::loadFileCell(const QString &path)

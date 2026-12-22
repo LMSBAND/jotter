@@ -313,6 +313,7 @@ MainWindow::MainWindow()
     connect(m_editor, &Editor::status, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
     connect(m_editor, &Editor::zoomRequested, this, &MainWindow::zoomBy);
     connect(m_editor, &Editor::filesDropped, this, &MainWindow::dropped);
+    connect(m_editor, &Editor::variableRequested, this, [this] { makeVariable(); });
     connect(m_editor, &Editor::editRequested, this, [](const QString &path, int line) {
         QStringList args = {path};
         if (line > 0)
@@ -566,6 +567,14 @@ void MainWindow::buildUi()
     QAction *plot = add(insert, tr("&Plot"), "office-chart-line", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_P), [this] { insertPlot(); });
     QAction *picture = add(insert, tr("P&icture…"), "insert-image", QKeySequence(), [this] { insertPicture(); });
     add(insert, tr("&Meme…"), "insert-image", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_M), [this] { insertMeme(); });
+    // A csv or a spreadsheet, read into a data frame by a cell (dropped on the page, a file does the same).
+    add(insert, tr("&Data File…"), QString(), QKeySequence(), [this] {
+        const QString dir = m_path.isEmpty() ? QDir::homePath() : QFileInfo(m_path).absolutePath();
+        const QString path = QFileDialog::getOpenFileName(this, tr("Read a Data File into a Data Frame"), dir,
+                                                          tr("Data (*.csv *.tsv *.tab *.xlsx *.xls *.xlsm);;All files (*)"));
+        if (!path.isEmpty())
+            m_editor->insertDataCell(path);
+    });
     QAction *table = add(insert, tr("&Table…"), "insert-table", QKeySequence(), [this] { insertTable(); });
     QAction *formula = add(insert, tr("&Formula…"), "insert-math-expression", QKeySequence(Qt::CTRL + Qt::Key_M), [ed] { ed->editMath(); });
     add(insert, tr("Live &Value…"), QString(), QKeySequence(), [ed] { ed->editValue(); });
@@ -679,7 +688,10 @@ void MainWindow::buildUi()
     add(cells, tr("&Clear Output"), QString(), QKeySequence(), [ed] { ed->clearOutputs(false); });
     add(cells, tr("Clear All &Outputs"), QString(), QKeySequence(), [ed] { ed->clearOutputs(true); });
     cells->addSeparator();
+    add(cells, tr("&Freeze as a File…"), QString(), QKeySequence(), [ed] { ed->freeze(); });
+    cells->addSeparator();
     add(cells, tr("Environment &Variables…"), QString(), QKeySequence(), [this] { editEnvironment(); });
+    add(cells, tr("Make the Selection an &Environment Variable…"), QString(), QKeySequence(), [this] { makeVariable(); });
     cells->addSeparator();
     // Code Jotter has seen before, and where (recall.h). Folders are learned when asked, never on their own.
     QMenu *seen = cells->addMenu(tr("Seen &Before"));
@@ -3155,20 +3167,96 @@ void MainWindow::editEnvironment()
     dialog.resize(520, 340);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    text = edit->toPlainText();
     m_envPassword = password;
-    if (password.isEmpty()) {
+    m_settings.setValue("passwordPrompt", prompt->isChecked());
+    keepEnvironment(edit->toPlainText());
+    m_editor->kernel()->setPasswordPrompt(prompt->isChecked());
+}
+
+void MainWindow::keepEnvironment(const QString &text)
+{
+    if (m_envPassword.isEmpty()) {
         m_settings.setValue("env", text);
         m_settings.remove("envSealed");
     } else {
-        m_settings.setValue("envSealed", QString::fromLatin1(seal(text, password)));
+        m_settings.setValue("envSealed", QString::fromLatin1(seal(text, m_envPassword)));
         m_settings.remove("env");
     }
-    m_settings.setValue("passwordPrompt", prompt->isChecked());
     m_settings.sync();
     QFile::setPermissions(m_settings.fileName(), QFile::ReadOwner | QFile::WriteOwner);
     m_editor->kernel()->setEnvironment(Kernel::parseEnvironment(text));
-    m_editor->kernel()->setPasswordPrompt(prompt->isChecked());
+}
+
+// The text with NAME=value in it: in place of the line that gave that name a value, or as a new last line.
+QString MainWindow::withVariable(const QString &text, const QString &name, const QString &value)
+{
+    static const QRegularExpression rx(QStringLiteral(R"(^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=)"));
+    const QString line = name + "=\"" + value + "\"";       // (between quotes: it is read back as it is, spaces at its ends too)
+    QStringList lines = text.split('\n');
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+    bool there = false;
+    for (QString &l : lines) {
+        if (rx.match(l).captured(1) == name) {
+            l = line;
+            there = true;
+        }
+    }
+    if (!there)
+        lines << line;
+    return lines.join('\n') + "\n";
+}
+
+// Cell > Make the Selection an Environment Variable: something in a cell that
+// a document should not carry (a password, a key, a machine's name) goes to
+// the variables, and the cell reads it from there, as its language does.
+bool MainWindow::makeVariable(const QString &name, QString *why)
+{
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    QString value, text;
+    if (!m_editor->variableValue(&value, why))
+        return false;
+    if (!plain.match(name).hasMatch()) {
+        *why = tr("A variable's name is letters, digits and _, and does not start with a digit.");
+        return false;
+    }
+    if (!openEnvironment(&text, false)) {
+        *why = tr("The environment variables are under a password, which was not given.");
+        return false;
+    }
+    keepEnvironment(withVariable(text, name, value));
+    return m_editor->swapForVariable(name, why);
+}
+
+void MainWindow::makeVariable()
+{
+    QString value, why, text, name;
+    if (!m_editor->variableValue(&value, &why)) {
+        statusBar()->showMessage(why, 8000);
+        return;
+    }
+    if (!openEnvironment(&text, false))
+        return;
+    const QMap<QString, QString> has = Kernel::parseEnvironment(text);
+    for (;;) {
+        bool ok = false;
+        name = QInputDialog::getText(this, tr("Environment Variable"),
+                                     tr("What is selected leaves the document and is kept with Jotter's environment\n"
+                                        "variables, on this computer. The cell reads it from there. Its name:"),
+                                     QLineEdit::Normal, name, &ok).trimmed();
+        if (!ok)
+            return;
+        if (has.contains(name) && has.value(name) != value
+            && QMessageBox::question(this, tr("Jotter"), tr("There is a %1 already, with another value. Give it this one?").arg(name),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            continue;
+        if (makeVariable(name, &why))
+            break;
+        QMessageBox::warning(this, tr("Jotter"), why);
+        if (!m_editor->variableValue(&value, &why))
+            return;
+    }
+    statusBar()->showMessage(tr("%1 is an environment variable now (Cell > Environment Variables), and the cell reads it.").arg(name), 8000);
 }
 
 // ---- crash recovery -------------------------------------------------------------

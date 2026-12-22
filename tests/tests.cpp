@@ -5564,6 +5564,174 @@ static void test_claude()
 #endif
 }
 
+// A cell frozen as a file; what is selected made an environment variable; a data file read into a data frame.
+static void test_frozen()
+{
+    QTemporaryDir tmp;
+    const QString dir = tmp.path();
+    auto slurp = [&](const QString &name) {
+        QFile f(dir + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    };
+    auto put = [&](const QString &name, const QString &text) {
+        QFile f(dir + "/" + name);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(text.toUtf8());
+    };
+    auto pick = [](Editor &ed, const QString &what, int from = 0) {     // the first place the document has that (from there on), selected
+        QTextCursor c = ed.document()->find(what, from);
+        ed.setTextCursor(c);
+        return c.hasSelection();
+    };
+
+    // frozen: the code is a file, and the cell is what runs it
+    {
+        Typist t;
+        t.ed.loadMarkdown("```bash\necho hi\necho there\n```\n\n```python\nx = 41\nx + 1\n```\n\n```r\n1\n```\n", dir + "/notes.md");
+        QString why;
+#ifndef Q_OS_WIN
+        CHECK(t.ed.freezeCell(cellHeads(t.ed.document()).value(0), dir + "/greet.sh", &why));
+        CHECK_EQ(slurp("greet.sh"), QString("#!/usr/bin/env bash\necho hi\necho there\n"));
+        CHECK(QFileInfo(dir + "/greet.sh").isExecutable());
+        CHECK(t.md().startsWith("```bash\n./greet.sh\n```\n\n```python\n"));
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        t.ed.runCell(false);
+        CHECK(t.settle());
+        CHECK(t.md().startsWith("```bash\n./greet.sh\n```\n\n```output\nhi\nthere\n```\n"));
+#endif
+        // a Python cell's: run in the session as the cell was, its last line's value shown
+        QDir().mkpath(dir + "/my code");
+        CHECK(t.ed.freezeCell(cellHeads(t.ed.document()).value(1), dir + "/my code/calc.py", &why));
+        CHECK_EQ(slurp("my code/calc.py"), QString("x = 41\nx + 1\n"));
+        CHECK(t.md().contains("```python\n%run \"my code/calc.py\"\n```\n"));
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(1)));
+        t.ed.runCell(false);
+        CHECK(t.settle());
+        CHECK(t.md().contains("```python\n%run \"my code/calc.py\"\n```\n\n```output\n42\n```\n"));
+        t.ed.insertCell("x * 2", "python", true);
+        CHECK(t.settle());
+        CHECK(t.md().contains("```python\nx * 2\n```\n\n```output\n82\n```\n"));
+        // what goes wrong in the file is said of the file's own lines
+        put("my code/calc.py", "y = 1\nraise ValueError('no')\n");
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(1)));
+        t.ed.runCell(false);
+        CHECK(t.settle());
+        CHECK(t.md().contains("calc.py\", line 2") && t.md().contains("ValueError: no"));
+        CHECK(!t.md().contains("kernel_worker") && !t.md().contains("run_file"));
+        // not every cell can be
+        CHECK(!t.ed.freezeCell(cellHeads(t.ed.document()).last(), dir + "/one.R", &why));
+        CHECK(why.contains("bash or a Python cell"));
+        CHECK(!QFileInfo::exists(dir + "/one.R"));
+        CHECK(Editor::frozenSuffix("sh") == ".sh" && Editor::frozenSuffix("python") == ".py" && Editor::frozenSuffix("sql").isEmpty());
+    }
+
+    // what is selected, swapped for an environment variable: as the cell's language reads one
+    {
+        Typist t;
+        auto swap = [&](const QString &lang, const QString &code, const QString &selected, const QString &value, const QString &want) {
+            t.ed.loadMarkdown("```" + lang + "\n" + code + "\n```\n");
+            CHECK(pick(t.ed, selected));
+            QString got, why;
+            CHECK(t.ed.variableValue(&got, &why));
+            CHECK_EQ(got, value);
+            CHECK(t.ed.swapForVariable("KEY", &why));
+            CHECK_EQ(t.md(), QString("```" + lang + "\n" + want + "\n```\n"));
+        };
+        swap("bash", "curl -H \"token: abc123\" host", "abc123", "abc123", "curl -H \"token: $KEY\" host");
+        swap("bash", "ssh me@server7 ls", "server7", "server7", "ssh me@$KEY ls");
+        swap("bash", "echo abc123x", "abc123", "abc123", "echo ${KEY}x");
+        swap("bash", "echo 'abc123'", "abc123", "abc123", "echo \"$KEY\"");                 // (single quotes would keep it from being read)
+        swap("bash", "echo 'a abc123 b'", "abc123", "abc123", "echo 'a '\"$KEY\"' b'");
+        swap("python", "key = \"abc123\"", "abc123", "abc123", "import os\nkey = os.environ[\"KEY\"]");
+        swap("python", "key = \"abc123\"", "\"abc123\"", "abc123", "import os\nkey = os.environ[\"KEY\"]");     // the quotes selected too
+        swap("python", "import os\nurl = 'http://abc123:80/x'", "abc123", "abc123", "import os\nurl = 'http://' + os.environ[\"KEY\"] + ':80/x'");
+        swap("python", "import sys, os\nu = f\"{a}abc123\"", "abc123", "abc123", "import sys, os\nu = f\"{a}\" + os.environ[\"KEY\"]");
+        swap("python", "port = 8080", "8080", "8080", "import os\nport = os.environ[\"KEY\"]");
+        swap("r", "k <- \"abc123\"", "abc123", "abc123", "k <- Sys.getenv(\"KEY\")");
+        swap("r", "u <- \"http://abc123/x\"", "abc123", "abc123", "u <- paste0(\"http://\", Sys.getenv(\"KEY\"), \"/x\")");
+        swap("javascript", "const k = 'abc123'", "abc123", "abc123", "const k = process.env.KEY");
+        swap("javascript", "const k = `a abc123`", "abc123", "abc123", "const k = `a ${process.env.KEY}`");
+        swap("ruby", "k = \"abc123\"", "abc123", "abc123", "k = ENV[\"KEY\"]");
+        swap("perl", "my $k = \"a abc123\";", "abc123", "abc123", "my $k = \"a \" . $ENV{KEY};");
+        swap("lua", "k = \"abc123x\"", "abc123", "abc123", "k = os.getenv(\"KEY\") .. \"x\"");
+        swap("powershell", "echo \"a abc123 b\"", "abc123", "abc123", "echo \"a $($env:KEY) b\"");
+        swap("batch", "echo abc123", "abc123", "abc123", "echo %KEY%");
+        // what cannot be one
+        QString got, why;
+        t.ed.loadMarkdown("```go\nkey := \"abc123\"\n```\n");
+        CHECK(pick(t.ed, "abc123"));
+        CHECK(!t.ed.variableValue(&got, &why));
+        CHECK(why.contains("how a go cell reads an environment variable"));
+        t.ed.loadMarkdown("```python\nkey = \"abc\" + more\n```\n");
+        CHECK(pick(t.ed, "bc\" + mo"));
+        CHECK(!t.ed.variableValue(&got, &why));
+        CHECK(why.contains("runs past the end of the quoted text"));
+        t.ed.loadMarkdown("```python\na = 1\nb = 2\n```\n");
+        t.ed.selectAll();
+        CHECK(!t.ed.variableValue(&got, &why));
+        t.ed.loadMarkdown("Some abc123 text.\n");
+        CHECK(pick(t.ed, "abc123"));
+        CHECK(!t.ed.variableValue(&got, &why));
+    }
+
+    // ...and kept with Jotter's variables, where the cells find it
+    {
+        QSettings().remove("env");
+        QSettings().remove("envSealed");
+        MainWindow w;
+        auto *ed = w.findChild<Editor *>();
+        CHECK(ed);
+        ed->loadMarkdown("```python\nkey = \"abc 123\"\nprint(key)\n```\n\n```bash\necho abc 123\n```\n");
+        QString why;
+        CHECK(pick(*ed, "abc 123"));
+        CHECK(!w.makeVariable("9lives", &why));
+        CHECK(why.contains("does not start with a digit"));
+        CHECK(w.makeVariable("API_KEY", &why));
+        CHECK_EQ(QSettings().value("env").toString(), QString("API_KEY=\"abc 123\"\n"));
+        CHECK(ed->toMarkdown().startsWith("```python\nimport os\nkey = os.environ[\"API_KEY\"]\nprint(key)\n```\n"));
+        ed->setTextCursor(QTextCursor(cellHeads(ed->document()).value(0)));
+        ed->runCell(false);
+        QElapsedTimer timer;
+        timer.start();
+        while (ed->cellBusy() && timer.elapsed() < 60000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(ed->toMarkdown().contains("print(key)\n```\n\n```output\nabc 123\n```\n"));
+        // another is a line more; the same name again is that line, with what it is now
+        CHECK(pick(*ed, "abc 123", cellHeads(ed->document()).last().position()));
+        CHECK(w.makeVariable("OTHER", &why));
+        CHECK(ed->toMarkdown().contains("```bash\necho $OTHER\n```\n"));
+        CHECK_EQ(QSettings().value("env").toString(), QString("API_KEY=\"abc 123\"\nOTHER=\"abc 123\"\n"));
+        ed->loadMarkdown("```bash\necho \"new one\"\n```\n");
+        CHECK(pick(*ed, "new one"));
+        CHECK(w.makeVariable("API_KEY", &why));
+        CHECK_EQ(QSettings().value("env").toString(), QString("API_KEY=\"new one\"\nOTHER=\"abc 123\"\n"));
+        CHECK_EQ(ed->toMarkdown(), QString("```bash\necho \"$API_KEY\"\n```\n"));
+        QSettings().remove("env");
+    }
+
+    // a file of data: a cell that reads it into a data frame, called after the file
+    {
+        Typist t;
+        put("Elk Fixes 2026.csv", "id,lat\nE1,44.6\nE2,44.7\n");
+        t.ed.loadMarkdown("Data.\n", dir + "/notes.md");
+        CHECK(Editor::isData("a/b/fixes.CSV") && Editor::isData("book.xlsx") && !Editor::isData("notes.md"));
+        t.ed.insertDataCell(dir + "/Elk Fixes 2026.csv");
+        CHECK(t.settle());
+        CHECK(t.md().startsWith("Data.\n\n```python\nimport pandas as pd\n\nelk_fixes_2026 = pd.read_csv(\"Elk Fixes 2026.csv\")\nelk_fixes_2026.head()\n```\n"));
+        t.ed.loadMarkdown("Data.\n", dir + "/notes.md");
+        QDir().mkpath(dir + "/elsewhere");
+        t.ed.insertDataCell(dir + "/2026.tsv");                 // (a name that is no name; nothing to read, which it says when it runs)
+        CHECK(t.settle());
+        CHECK(t.md().contains("df = pd.read_csv(\"2026.tsv\", sep=\"\\t\")\ndf.head()\n"));
+        t.ed.loadMarkdown("```r\n1\n```\n", dir + "/elsewhere/notes.md");
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        t.ed.insertDataCell(dir + "/book.xlsx");                // from an R cell: in R; a file that is not in the document's folder
+        CHECK(t.md().contains("```r\nbook <- readxl::read_excel(\"" + dir + "/book.xlsx\")\nhead(book)\n```\n"));
+        t.ed.interrupt();
+        t.settle();
+    }
+}
+
 // `pip install` in a cell: into Jotter's own folder, and importable at once.
 static void test_pip()
 {
@@ -5890,6 +6058,7 @@ int main(int argc, char **argv)
         {"file_cells", test_file_cells},
         {"recall", test_recall},
         {"claude", test_claude},
+        {"frozen", test_frozen},
         {"pip", test_pip},
         {"r", test_r},
     };

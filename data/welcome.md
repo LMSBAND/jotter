@@ -367,6 +367,15 @@ echo "bash says: $GREETING"
 - [ ] bash found it too
 - [ ] **Set a Password** there, close Jotter, open it, run a cell: it asks for the password once
 
+Something already written into a cell (a key, a password, a machine's name) goes there in one step: select it, right-click, **Make It an Environment Variable…**, and give it a name. It leaves the document, and the cell reads it the way its language does.
+
+```python
+token = "select-me-and-make-me-a-variable"
+print(len(token))
+```
+
+- [ ] Select the text between the quotes and make it `MY_TOKEN`: the line now reads `os.environ["MY_TOKEN"]`, and the cell still prints 32
+
 ## Finishing lines
 
 While you type in a cell, a small list offers to finish the line with what the document already holds: lines of its other cells, `code` in its text, what its tables say, and names its code uses. Tab takes the first offer, the arrows and Enter pick another, Esc puts it away. Nothing comes from outside the document.
@@ -403,6 +412,12 @@ ls
 ```
 
 - [ ] Run it, right-click a file's name in the output, and load it below
+
+**Freeze as a File…** (right-click a bash or a Python cell, or Cell > Freeze as a File) goes the other way: the cell's code becomes a script in the document's folder, and the cell becomes the one line that runs it (`./name.sh`, or `%run name.py`, which runs in the same Python as the cells and shows the last line's value as a cell does). Right-click the name in the cell to edit the file.
+
+- [ ] Freeze the `ls` cell as `list.sh`, run it again: the same output
+
+**Insert > Data File…** takes a csv or a spreadsheet and makes the cell that reads it into a data frame, named after the file (in R, from an R cell). Dropping the file on the page does the same, and so does a right click on its name in a cell.
 
 A file that is not a document (a script, a config: anything but `.md` and `.txt`) opens in Jotter as one cell. Saving writes that cell's text as the file and nothing else. `jotter plot.py --line 12` opens it at that line.
 

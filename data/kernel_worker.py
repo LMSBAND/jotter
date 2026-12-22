@@ -195,10 +195,39 @@ def _statement_starts(code):
     return True
 
 
+class _Shown(BaseException):
+    """An error that has been sent already (run_file): the cell failed, and says no more."""
+
+
+def run_file(path, ns):
+    """`%run file.py`: the file's code, run as a cell's is: in the session, and
+    with its last expression shown. (What a cell that was frozen as a file is.)"""
+    path = os.path.expanduser(path.strip().strip("\"'"))
+    try:
+        with open(path, encoding="utf-8") as f:
+            code = preprocess(f.read())
+        tree = ast.parse(code, path, "exec")
+        last = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr) and not code.rstrip().endswith(";"):
+            last = ast.Expression(tree.body.pop().value)
+        exec(compile(tree, path, "exec"), ns)
+        if last is not None:
+            value = eval(compile(last, path, "eval"), ns)
+            if value is not None:
+                ns["_"] = value
+                show(value)
+    except Exception:
+        etype, exc, tb = sys.exc_info()
+        while tb is not None and tb.tb_frame.f_code.co_filename != path:
+            tb = tb.tb_next       # from the file's own lines on
+        send(type="error", text="".join(traceback.format_exception(etype, exc, tb)).rstrip())
+        raise _Shown()
+
+
 def preprocess(code):
-    """Accept the two notebook-isms people paste most: `!shell command` lines
-    and `%matplotlib inline`. Only where a statement starts, and only when the
-    cell is not Python as it is."""
+    """Accept the notebook-isms people paste most: `!shell command` lines,
+    `%matplotlib inline` and `%run file.py`. Only where a statement starts, and
+    only when the cell is not Python as it is."""
     try:
         ast.parse(code)
         return code
@@ -208,10 +237,12 @@ def preprocess(code):
     for line in code.split("\n"):
         body = line.lstrip()
         indent = line[:len(line) - len(body)]
-        if body.startswith("!") or body.startswith("%matplotlib") or body.startswith("%pip "):
+        if body.startswith("!") or body.startswith("%matplotlib") or body.startswith("%pip ") or body.startswith("%run "):
             if _statement_starts("\n".join(lines) + "\n" if lines else ""):
                 if body.startswith("!") or body.startswith("%pip "):
                     line = "%s__import__('__main__').shell(%r)" % (indent, body[1:])
+                elif body.startswith("%run "):
+                    line = "%s__import__('__main__').run_file(%r, globals())" % (indent, body[5:])
                 else:
                     line = indent + "pass"
         lines.append(line)
@@ -236,6 +267,8 @@ def run_cell(code, n, ns):
                 show(value)
     except SystemExit:
         pass
+    except _Shown:
+        ok = False
     except BaseException:
         ok = False
         etype, exc, tb = sys.exc_info()

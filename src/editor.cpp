@@ -2403,6 +2403,12 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         menu.addAction(tr("Duplicate Cell"), this, &Editor::duplicateCell);
         menu.addAction(tr("Move Cell Up"), this, [this] { moveCell(-1); });
         menu.addAction(tr("Move Cell Down"), this, [this] { moveCell(1); });
+        QString info, code;
+        cellSource(head, &info, &code);
+        if (!frozenSuffix(langName(info)).isEmpty())
+            menu.addAction(tr("Freeze as a File…"), this, &Editor::freeze);
+        if (kindOf(cur.block()) == Code && cur.hasSelection() && !variableRead(langName(info), "X").isEmpty())
+            menu.addAction(tr("Make It an Environment Variable…"), this, [this] { emit variableRequested(); });
         if (kindOf(cur.block()) == Output)
             menu.addAction(tr("Reverse Log"), this, &Editor::reverseOutput);
     }
@@ -2457,6 +2463,12 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
             });
             menu.addAction(fileLine > 0 ? tr("Edit %1 in Jotter, at Line %2").arg(name).arg(fileLine) : tr("Edit %1 in Jotter").arg(name), this,
                            [this, file, fileLine] { emit editRequested(file, fileLine); });
+        }
+        if (isData(file)) {
+            menu.addAction(tr("Read %1 into a Data Frame").arg(QString(name).replace('&', "&&")), this, [this, file, at] {
+                setTextCursor(at);
+                insertDataCell(file);
+            });
         }
         menu.addAction(folder ? tr("Open Folder") : tr("Open Containing Folder"), this, [fi, folder] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(folder ? fi.absoluteFilePath() : fi.absolutePath()));
@@ -2551,6 +2563,9 @@ void Editor::insertFromMimeData(const QMimeData *source)
                 continue;
             if (!QImageReader::imageFormat(path).isEmpty()) {
                 insertImageFile(path);
+                any = true;
+            } else if (isData(path)) {
+                insertDataCell(path);       // a csv, a spreadsheet: read into a data frame
                 any = true;
             } else if (isDocument(path)) {
                 documents << path;

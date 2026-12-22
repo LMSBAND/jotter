@@ -55,6 +55,7 @@ public:
     int relink(bool asked);             // linked cells take their files' text again; asked: say what came of it. How many changed
     void librariesOutdated(const QJsonObject &newest);     // what pip could update (package -> newest version): shown in the Libraries list
 
+    bool makeVariable(const QString &name, QString *why);   // what is selected in a cell becomes the environment variable of that name
 protected:
     void closeEvent(QCloseEvent *e) override;
     void changeEvent(QEvent *e) override;
@@ -106,6 +107,9 @@ private:
     void insertDatabase();
     void editEnvironment();
     bool openEnvironment(QString *text, bool mayForget);
+    void keepEnvironment(const QString &text);      // the variables' text, kept (sealed, if they are under a password) and given to the cells
+    static QString withVariable(const QString &text, const QString &name, const QString &value);   // ...with NAME=value in it
+    void makeVariable();                            // what is selected in a cell becomes one of them, by a name that is asked for (below: or by this one)
     void checkForUpdates();
     void loadLibraries();
     void checkLibraries();              // ask pip which libraries are out of date (the network: when Jotter starts, and when asked)

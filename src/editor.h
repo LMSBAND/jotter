@@ -76,6 +76,21 @@ public:
     static bool isTextFile(const QString &path);        // a file, of text, not too long to be a cell
     static QString fileLanguage(const QString &path);   // the language a cell holding that file's text is in, going by its name
     void loadFileCell(const QString &path);             // a file's text as a new cell, below the one the cursor is in
+    // A cell's code kept as a file in place of being in the document (frozen):
+    // the file is written, and the cell becomes what runs it. For a bash or
+    // a Python cell. false, and why: it was not done.
+    static QString frozenSuffix(const QString &lang);   // ".sh", ".py", or "" (not a language that can be)
+    bool freezeCell(const QTextBlock &head, const QString &path, QString *why);
+    // What is selected in a cell's code, kept as an environment variable in
+    // place of being in the document: its value (the text, without the quotes
+    // around it); then swapped for what reads the variable in the cell's
+    // language. false, and why: it cannot be.
+    bool variableValue(QString *value, QString *why) const;
+    bool swapForVariable(const QString &name, QString *why);
+    static QString variableRead(const QString &lang, const QString &name);  // os.environ["NAME"], $NAME...; "": that language is not known to read one
+    // A file of data (csv, Excel) read into a data frame: a cell that does it, below the one the cursor is in, and run.
+    static bool isData(const QString &path);
+    void insertDataCell(const QString &path);
     // A cell can be a function from a learned folder (recall.h); its fence line
     // says which. Each cell (or only the one at `only`) is offered to `fetch`,
     // which says what its fence line and its text are to be now (false: as they
@@ -137,6 +152,7 @@ public slots:
     void insertRule();
     void paragraphBelow();
     void cut();                             // (QTextEdit's, with the cells in what is selected spared)
+    void freeze();                          // the cursor's cell, frozen as a file that is asked for
     void pastePlain();
     void pasteMarkdown();
     bool importFile(const QString &path);   // a Markdown or text file, into this document at the cursor
@@ -163,6 +179,7 @@ signals:
     void boardsChanged();                   // a storyboard frame came, went, moved or was drawn in
     void boardPicked(int index);            // a frame's small picture in the page's margin was clicked
     void lookUpRequested(const QString &word);      // the thesaurus and rhymes for it, in their panel
+    void variableRequested();               // what is selected is to be made an environment variable (the window keeps those)
 
 protected:
     bool event(QEvent *e) override;
@@ -298,6 +315,8 @@ private:
     QString m_saidBefore;                           // ...and this was said under it already
     QTextCursor m_lastPut;                          // in the cell that was last given to the page in this run (putCell); null: none yet
     QLocalServer *m_door = nullptr;                 // where `jotter --put` reaches this page
+    struct Picked;                                  // what is selected, as what a variable would stand for
+    bool pickVariable(Picked *p, QString *why) const;
     // a claude cell's own cells, under it: what Claude did (thinking, folded) and what it said (response)
     QTextBlock claudePart(const QTextBlock &head, const QString &which) const;      // the one of that name, or invalid
     QTextBlock claudeEnd(const QTextBlock &head) const;
