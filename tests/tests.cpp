@@ -907,16 +907,73 @@ static void test_editor_output()
     CHECK_EQ(kindOf(t.ed.textCursor().block()), Para);
     CHECK(t.tidy());
 
-    // a selection that reaches past the output is the user's to delete, output and all
+    // a selection that reaches past the output takes what is around the cell, not the cell: that goes by its own ×
     t.ed.loadMarkdown("Intro\n\n" + cell + "\nafter\n");
     QTextCursor across(t.ed.document());
     across.setPosition(t.ed.document()->firstBlock().position() + 2);
     across.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
     t.ed.setTextCursor(across);
     t.key(Qt::Key_Delete);
-    CHECK_EQ(t.md(), QString("In\n"));
+    CHECK_EQ(t.md(), "In\n\n" + cell);
+    CHECK(t.tidy());
+    t.ed.undoStep();
+    CHECK_EQ(t.md(), "Intro\n\n" + cell + "\nafter\n");
 
-    // a running cell cut out of the document: what it prints does not land on the cell above
+    // typed, pasted or cut over a selection that crosses the cell's edge: the cell stays a cell
+    {
+        const QString doc = "Before.\n\n```python\na = 1\nb = 2\n```\n\n```output\n3\n```\n\nAfter.\n\n```bash\nls\n```\n\nEnd.\n";
+        const QString kept = "```python\na = 1\nb = 2\n```\n\n```output\n3\n```\n\n", last = "```bash\nls\n```\n";
+        int from = 0, to = 0;
+        auto fresh = [&](Typist &p) {
+            p.ed.loadMarkdown(doc);
+            const QTextBlock head = cellHeads(p.ed.document()).value(0), tail = cellTail(head);
+            from = head.position();
+            to = tail.position() + tail.length() - 1;
+        };
+        auto select = [](Typist &p, int anchor, int position) {
+            QTextCursor c(p.ed.document());
+            c.setPosition(anchor);
+            c.setPosition(position, QTextCursor::KeepAnchor);
+            p.ed.setTextCursor(c);
+        };
+        QApplication::clipboard()->setText("X\nY");
+        Typist p;
+        fresh(p);
+        select(p, from - 1, to);                        // dragged from just above the cell to its end: the code is what is meant
+        p.ed.paste();
+        CHECK_EQ(p.md(), QString("Before.\n\n```python\nX\nY\n```\n\n```output\n3\n```\n\nAfter.\n\n" + last + "\nEnd.\n"));
+        fresh(p);
+        select(p, to + 3, from + 2);                    // ...from under it, up into it
+        p.key(Qt::Key_V, Qt::ControlModifier);
+        CHECK_EQ(p.md(), QString("Before.\n\n```python\na X\nY\n```\n\n```output\n3\n```\n\nAfter.\n\n" + last + "\nEnd.\n"));
+        fresh(p);
+        select(p, from + 2, to + 6);                    // ...from in it, down past what it printed
+        p.type("z");
+        CHECK_EQ(p.md(), QString("Before.\n\n```python\na z\n```\n\n```output\n3\n```\n\nAfter.\n\n" + last + "\nEnd.\n"));
+        fresh(p);
+        select(p, 2, to + 8);                           // from the text above to the text below, the cell between
+        p.key(Qt::Key_Backspace);
+        CHECK_EQ(p.md(), QString("Be\n\n" + kept + ".\n\n" + last + "\nEnd.\n"));
+        p.ed.undoStep();
+        CHECK_EQ(p.md(), doc);
+        fresh(p);
+        p.ed.selectAll();                               // everything: the cells are what is left
+        p.type("new");
+        CHECK_EQ(p.md(), QString("new\n\n" + kept + last));
+        fresh(p);
+        p.ed.selectAll();
+        p.key(Qt::Key_X, Qt::ControlModifier);          // cut: the text goes, the cells stay; pasted, they are copies
+        CHECK_EQ(p.md(), QString(kept + last));
+        CHECK(QApplication::clipboard()->text().contains("a = 1") && QApplication::clipboard()->text().contains("Before."));
+        fresh(p);
+        select(p, from + 1, to);                        // (inside the one cell: as ever)
+        p.ed.cut();
+        CHECK_EQ(p.md(), QString("Before.\n\n```python\na\n```\n\n```output\n3\n```\n\nAfter.\n\n" + last + "\nEnd.\n"));
+        CHECK_EQ(QApplication::clipboard()->text(), QString(" = 1\nb = 2"));
+        CHECK(p.tidy());
+    }
+
+    // a running cell taken out of the document: what it prints does not land on the cell above
     Typist r;
     r.ed.loadMarkdown("```python\nprint('A')\n```\n\n```output\nold A\n```\n\n```python\nimport time\ntime.sleep(2)\nprint('B')\n```\n");
     QTextBlock b = r.ed.document()->lastBlock();
@@ -925,14 +982,7 @@ static void test_editor_output()
     r.ed.setTextCursor(QTextCursor(b));
     r.key(Qt::Key_Return, Qt::ControlModifier);
     CHECK_EQ(r.ed.cellState(b), QString("running"));
-    QTextBlock oldA = r.ed.document()->firstBlock();
-    while (oldA.isValid() && oldA.text() != "old A")
-        oldA = oldA.next();
-    QTextCursor cut(r.ed.document());
-    cut.setPosition(oldA.position() + oldA.length() - 1);
-    cut.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-    r.ed.setTextCursor(cut);
-    r.key(Qt::Key_Delete);
+    r.ed.deleteCell(b);                             // (its ×)
     CHECK(r.ed.cellState(r.ed.document()->firstBlock()).isEmpty());     // the cell above is not shown running
     CHECK(r.settle());
     CHECK_EQ(r.md(), QString("```python\nprint('A')\n```\n\n```output\nold A\n```\n"));
@@ -4474,6 +4524,14 @@ static void test_recall()
             CHECK(why.contains("--lang"));
             CHECK(!cellAsked(none, "-", " \n", "python", &info2, &text2, &why));
             CHECK(!cellAsked(none, "-", "x", "output", &info2, &text2, &why));
+            // or a file's: as written, in the language its name says
+            put("elsewhere/cell.py", "df = {\"elk_id\": \"E001\"}\nprint(f\"{df['elk_id']}\")\n");
+            CHECK(cellAsked(none, code.path() + "/elsewhere/cell.py", QString(), QString(), &info2, &text2, &why));
+            CHECK_EQ(info2, QString("python"));
+            CHECK_EQ(text2, QString("df = {\"elk_id\": \"E001\"}\nprint(f\"{df['elk_id']}\")"));
+            CHECK(cellAsked(r, copy, QString(), "c", &info2, &text2, &why));         // (a whole file is not a function: no link)
+            CHECK_EQ(info2, QString("c"));
+            CHECK(text2.startsWith("#include <QHash>\n"));
         }
 
         // every line of code is a place too; a brace alone, a comment, an empty line are not
@@ -5238,9 +5296,12 @@ static void test_claude()
         };
         CHECK(run("claude", "What is the second word of note.txt?"));
         CHECK(results.last().ok);
-        CHECK_EQ(results.last().items.size(), 1);
-        // what it did, in a line (the file as the folder has it; a helper's doings are its own), then what it said
-        CHECK_EQ(results.last().items.value(0).text, QString::fromUtf8("\xE2\x80\xBA Read note.txt\n\nThe second word is bravo.\n"));
+        CHECK_EQ(results.last().items.size(), 2);
+        // what it did, in a line (the file as the folder has it; a helper's doings are its own), and what it said: kept apart
+        CHECK(results.last().items.value(0).type == Kernel::Item::Step);
+        CHECK_EQ(results.last().items.value(0).text, QString::fromUtf8("\xE2\x80\xBA Read note.txt\n"));
+        CHECK(results.last().items.value(1).type == Kernel::Item::Text);
+        CHECK_EQ(results.last().items.value(1).text, QString("The second word is bravo."));
         CHECK_EQ(k.claudeSession(), QString("9a0a967f-2a53"));
         CHECK_EQ(slurp("asked.txt"), QString("What is the second word of note.txt?\n"));
         QStringList args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
@@ -5256,7 +5317,8 @@ static void test_claude()
         args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
         CHECK_EQ(args.value(args.indexOf("--allowedTools") + 1), QString("Bash(jotter --seen)"));
         CHECK_EQ(args.value(args.indexOf("--allowedTools") + 2), QString("Bash(jotter --seen *)"));
-        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 3), QString("--append-system-prompt"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 3), QString("Bash(jotter --help)"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 4), QString("--append-system-prompt"));
         CHECK(slurp("args.txt").contains("`jotter --seen FILE`"));
         CHECK(slurp("args.txt").contains("Do not change that document's own file"));
         CHECK(slurp("path.txt").startsWith(dir + ":"));
@@ -5266,9 +5328,16 @@ static void test_claude()
         k.page = "the-page";
         CHECK(run("claude doc=\"/home/me/notes.md\"", "Write me one."));
         args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
-        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 3), QString("Bash(jotter --put *)"));
-        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 4), QString("--append-system-prompt"));
-        CHECK(slurp("args.txt").contains("`jotter --put NAME`") && slurp("args.txt").contains("`jotter --put - --lang LANG`"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 4), QString("Bash(jotter --put *)"));
+        // ...whose text, where it wrote it, it writes as a file in a folder that is for that: the one place it may write unasked
+        const QString rule = args.value(args.indexOf("--allowedTools") + 5);
+        CHECK(rule.startsWith("Edit(//") && rule.endsWith("/**)") && rule.contains("/jotter-cells-"));
+        const QString cellsDir = rule.mid(6, rule.size() - 10);
+        CHECK(QFileInfo(cellsDir).isDir());
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 6), QString("--append-system-prompt"));
+        CHECK(slurp("args.txt").contains("`jotter --put NAME`") && slurp("args.txt").contains("to a file in the folder " + cellsDir + ","));
+        CHECK(run("sh", "printf %s \"$JOTTER_CELLS\""));        // (a claude cell's own: no other cell is told of it)
+        CHECK(results.last().items.isEmpty());
         CHECK(!args.contains("--permission-mode"));
         CHECK(run("sh", "printf %s \"$JOTTER_PAGE\""));         // every cell is told where its page is
         CHECK_EQ(results.last().items.value(0).text, QString("the-page"));
@@ -5294,9 +5363,9 @@ static void test_claude()
         CHECK(run("claude", "Make it four words."));
         CHECK(results.last().ok);
         CHECK_EQ(results.last().items.size(), 2);
-        CHECK_EQ(results.last().items.value(0).text, QString("I may not change it.\n"));
+        CHECK_EQ(results.last().items.value(0).text, QString("I may not change it."));
         CHECK(results.last().items.value(1).type == Kernel::Item::Error);
-        CHECK(results.last().items.value(1).text.contains("Not allowed: Edit note.txt."));
+        CHECK(results.last().items.value(1).text.startsWith("Not allowed: Edit note.txt."));
         CHECK(results.last().items.value(1).text.contains("Cell > Claude Cells"));
 
         // it could not: what it complained of
@@ -5323,7 +5392,8 @@ static void test_claude()
     }
 
     // in a document, a claude cell is where Claude is spoken to: what was typed goes from it when it is sent,
-    // and is under it with the answer; what is asked there next goes on with the conversation, on top
+    // and is in a response cell under it with the answer; what Claude did on the way is a thinking cell between
+    // the two, folded; what is asked there next goes on with the conversation, on top
     {
         Typist t;
         auto until = [&](const std::function<bool()> &done) {
@@ -5335,7 +5405,8 @@ static void test_claude()
         };
         const QString rule(24, QChar(0x2500));
         // (the document has no folder of its own, so the file is named from the user's)
-        const QString answer = QString::fromUtf8("\xE2\x80\xBA Read ") + QDir(QDir::homePath()).relativeFilePath(dir + "/note.txt") + "\n\nThe second word is bravo.\n";
+        const QString did = QString::fromUtf8("<!--cell thinking\n\xE2\x80\xBA Read ") + QDir(QDir::homePath()).relativeFilePath(dir + "/note.txt") + "\n-->\n\n";
+        const QString answer = "The second word is bravo.\n";
         const QString first = "> What is the second word of note.txt?\n\n" + answer;
         t.ed.loadMarkdown("Notes.\n\n```claude\nWhat is the second word of note.txt?\n```\n\nMore.\n\n```claude\nHello\nthere?\n```\n");
         CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
@@ -5343,12 +5414,13 @@ static void test_claude()
         t.ed.setTextCursor(c);
         t.ed.runCell(false);
         CHECK(t.ed.cellBusy());
-        CHECK(t.md().contains("```claude\n\n```\n\n```output\n> What is the second word of note.txt?\n```\n"));  // at once
+        CHECK(t.md().contains("```claude\n\n```\n\n```response\n> What is the second word of note.txt?\n```\n"));  // at once
         CHECK(until([&] { return !t.ed.cellBusy(); }));
         CHECK(!slurp("args.txt").contains("--resume"));
         CHECK_EQ(slurp("asked.txt"), QString("What is the second word of note.txt?\n"));
-        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n" + first + "```\n\nMore.\n"));
-        CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
+        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n" + did + "```response\n" + first + "```\n\nMore.\n"));
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 4);
+        CHECK(kindOf(cellHeads(t.ed.document()).value(1)) == Fold);     // what it did: there, and out of the way
         CHECK(cellHead(t.ed.textCursor().block()) == cellHeads(t.ed.document()).value(0));      // still in it, to go on
         CHECK_EQ(t.ed.textCursor().block().text(), QString());
         t.ed.runCell(false);                            // (nothing typed: nothing asked)
@@ -5361,7 +5433,8 @@ static void test_claude()
         CHECK_EQ(args.value(args.indexOf("--resume") + 1), QString("9a0a967f-2a53"));
         CHECK_EQ(slurp("asked.txt"), QString("And the third?\n"));
         const QString second = "> And the third?\n\n" + answer;
-        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n" + second + "\n" + rule + "\n\n" + first + "```\n\nMore.\n"));
+        CHECK(t.md().startsWith("Notes.\n\n```claude session=\"9a0a967f-2a53\"\n\n```\n\n" + did + "```response\n" + second + "\n" + rule + "\n\n" + first + "```\n\nMore.\n"));
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 4);                 // (the thinking is the last answer's only)
         CHECK(!t.md().contains("resume=") && !t.md().contains("doc="));        // only what is to be kept is kept
         CHECK_EQ(cellLabel("claude session=\"9a0a967f-2a53\""), QString("claude"));
         // saved and opened again it is as it was, and goes on
@@ -5373,13 +5446,13 @@ static void test_claude()
         t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
         t.ed.runCell(false);
         CHECK(until([&] { return !t.ed.cellBusy(); }));
-        CHECK(t.md().contains("```claude session=\"9a0a967f-2a53\"\n\n```\n\n```output\n> And the third?\n"));
+        CHECK(t.md().contains("```claude session=\"9a0a967f-2a53\"\n\n```\n\n" + did + "```response\n> And the third?\n"));
         t.ed.undoStep();
         CHECK_EQ(t.md(), QString("```claude\nAnd the third?\n```\n"));
 
         // another claude cell is another conversation; more than a line is said back as it was typed
         t.ed.loadMarkdown(kept);
-        c = QTextCursor(cellHeads(t.ed.document()).value(1));
+        c = QTextCursor(cellHeads(t.ed.document()).last());
         t.ed.setTextCursor(c);
         qputenv("SAY", "refused");
         t.ed.runCell(false);
@@ -5387,15 +5460,16 @@ static void test_claude()
         args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
         CHECK(!args.contains("--resume"));
         CHECK_EQ(slurp("asked.txt"), QString("Hello\nthere?\n"));
-        CHECK(t.md().contains("```output\n> Hello\n  there?\n\nI may not change it.\n```\n\n```error\n\nNot allowed: Edit "));
-        // what it was refused stays marked as that under what is said next
+        // what it was refused is under the cell itself, marked as that, for as long as that answer is the last
+        CHECK(t.md().contains("```claude session=\"9a0a967f-2a53\"\n\n```\n\n```error\nNot allowed: Edit "));
+        CHECK(t.md().contains("(Cell > Claude Cells says what Claude may do from a cell.)\n```\n\n```response\n> Hello\n  there?\n\nI may not change it.\n```\n"));
         t.type("Again");
         t.key(Qt::Key_Return, Qt::ControlModifier);
         CHECK(until([&] { return !t.ed.cellBusy(); }));
         int refusals = 0;
         for (QTextBlock b = t.ed.document()->firstBlock(); b.isValid(); b = b.next())
             refusals += kindOf(b) == Output && b.blockFormat().boolProperty(PErr) && b.text().startsWith("Not allowed");
-        CHECK_EQ(refusals, 2);
+        CHECK_EQ(refusals, 1);
         CHECK_EQ(t.md().count("> Hello\n  there?\n"), 1);
         CHECK_EQ(t.md().count(rule), 2);
 
@@ -5403,6 +5477,7 @@ static void test_claude()
         t.ed.clearOutputs(false);
         CHECK_EQ(t.md().count("session=\"9a0a967f-2a53\""), 1);
         CHECK_EQ(t.md().count(rule), 1);
+        CHECK_EQ(t.md().count("```response"), 1);       // (what was said there went with it)
         t.type("Afresh");
         t.key(Qt::Key_Return, Qt::ControlModifier);
         CHECK(until([&] { return !t.ed.cellBusy(); }));
@@ -5471,11 +5546,11 @@ static void test_claude()
         t.ed.putCell("bash", "echo two", &in);
         CHECK(in);
         const QString cells = "```python\na = 1\nb = 2\n```\n\n```bash\necho two\n```\n\nAfter.\n";
-        CHECK_EQ(t.md(), QString("```claude\n\n```\n\n```output\n> Take your time.\n```\n\n" + cells));
+        CHECK_EQ(t.md(), QString("```claude\n\n```\n\n```response\n> Take your time.\n```\n\n" + cells));
         CHECK(cellHead(t.ed.textCursor().block()) == cellHeads(t.ed.document()).value(0));      // still in the claude cell
         t.ed.interrupt();
         CHECK(until([&] { return !t.ed.cellBusy(); }));
-        const QString stopped = "```claude\n\n```\n\n```output\n> Take your time.\n\n```\n\n```error\nStopped.\n```\n\n" + cells;
+        const QString stopped = "```claude\n\n```\n\n```error\nStopped.\n```\n\n```response\n> Take your time.\n```\n\n" + cells;
         CHECK_EQ(t.md(), stopped);                      // what it says goes on above them
         CHECK(t.tidy());
         t.ed.undoStep();                                // one Undo: the answer and the cells go, what was asked is back

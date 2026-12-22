@@ -1331,12 +1331,20 @@ void Kernel::runClaude(Job *job)
     // Asking what Jotter has seen before changes nothing, so it needs no permission. Nor does a cell given to the
     // page: it goes in under this one, in sight, nothing runs it, and Undo takes it out with the answer. (What
     // else Claude may do: claudeMode.)
+    // The text of a cell it has written does not go to `jotter --put` in the command itself: Claude Code looks
+    // a command over before running it, and refuses one it cannot make out, which code inside it often is. It is
+    // written as a file, in a folder that is for nothing else and is the one place Claude may write unasked.
     const QString jotter = jotterDir();
     const bool puts = !jotter.isEmpty() && !page.isEmpty();
+    if (puts && !m_cells)
+        m_cells.reset(new QTemporaryDir(QDir::tempPath() + "/jotter-cells-XXXXXX"));
+    const QString cells = puts && m_cells->isValid() ? QDir::fromNativeSeparators(m_cells->path()) : QString();
     if (!jotter.isEmpty()) {
-        args << "--allowedTools" << "Bash(jotter --seen)" << "Bash(jotter --seen *)";
+        args << "--allowedTools" << "Bash(jotter --seen)" << "Bash(jotter --seen *)" << "Bash(jotter --help)";
         if (puts)
             args << "Bash(jotter --put *)";
+        if (!cells.isEmpty())
+            args << "Edit(/" + (cells.startsWith('/') ? cells : "/" + cells) + "/**)";
     }
     args << "--append-system-prompt"
          << QStringLiteral("You are being run from a code cell in Jotter, a word processor with runnable code cells%1. "
@@ -1365,16 +1373,20 @@ void Kernel::runClaude(Job *job)
                                                                  "file: when the file changes, so does the cell. Do that when a "
                                                                  "function that is there already is what is wanted. `jotter --put "
                                                                  "FILE:LINE` is the same for the function at that place, where a name "
-                                                                 "is several. For code you write, `jotter --put - --lang LANG` takes "
-                                                                 "the cell's text on standard input (a here-document with a quoted "
-                                                                 "delimiter). Each call is one cell; they go in, in order, and nothing "
-                                                                 "runs them. Say in a line what you put in.")
+                                                                 "is several. For code you write, write the cell's text with the "
+                                                                 "Write tool to a file in the folder %1, named for its language "
+                                                                 "(cell.py), and then run `jotter --put` with that file's path: the "
+                                                                 "text goes in exactly as written, and the file is taken away. Do not "
+                                                                 "pass code in the command itself. Each call is one cell; they go in, "
+                                                                 "in order, and nothing runs them. Say in a line what you put in.")
+                                                      .arg(cells)
                                                  : QString()));
 
     m_onceOut.clear();
     m_claudeBuf.clear();
     m_claudeSession.clear();
-    m_claudeLast = 0;
+    m_claudeSpoke = false;
+    m_claudeGap = false;
     m_claudeFailed = false;
     m_tty = -1;
     m_inputOpen = false;
@@ -1399,6 +1411,8 @@ void Kernel::runClaude(Job *job)
 #endif
     if (!jotter.isEmpty())
         env.insert("PATH", jotter + QDir::listSeparator() + env.value("PATH"));     // first: this Jotter, not another that is about
+    if (!cells.isEmpty())
+        env.insert("JOTTER_CELLS", cells);      // (`jotter --put` takes a file it has put in out of there)
     p->setProcessEnvironment(env);
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
         if (p != m_once)
@@ -1427,8 +1441,8 @@ void Kernel::runClaude(Job *job)
         const bool ok = status == QProcess::NormalExit && exit == 0 && !m_stopping && !m_claudeFailed;
         const QString complaint = decodeOutput(p->readAllStandardError()).trimmed();
         auto say = [job](const QString &what) {
-            const bool fresh = job->items.isEmpty() || job->items.last().text.endsWith('\n');
-            job->add((fresh ? QString() : QStringLiteral("\n")) + what, Item::Error);
+            const bool more = !job->items.isEmpty() && job->items.last().type == Item::Error && !job->items.last().text.endsWith('\n');
+            job->add((more ? QStringLiteral("\n") : QString()) + what, Item::Error);
         };
         if (!ok && !complaint.isEmpty() && !m_stopping)
             say(complaint);
@@ -1455,17 +1469,25 @@ void Kernel::runClaude(Job *job)
     p->closeWriteChannel();
 }
 
-// One line of what Claude Code sends.
+// One line of what Claude Code sends. What it says (Item::Text), what it does
+// on the way there (Item::Step, a line for each thing) and what went wrong
+// (Item::Error) are kept apart: the page puts each where it belongs.
 void Kernel::claudeSaid(const QByteArray &line)
 {
     Job *job = m_job;
     if (!job || line.trimmed().isEmpty())
         return;
+    // (what it says after doing something, or after saying something else, is a paragraph of its own)
+    auto say = [this, job](const QString &text) {
+        job->add((m_claudeGap ? QStringLiteral("\n\n") : QString()) + text);
+        m_claudeGap = false;
+        m_claudeSpoke = true;
+    };
     QJsonParseError err;
     const QJsonObject o = QJsonDocument::fromJson(line, &err).object();
     if (err.error != QJsonParseError::NoError || o.isEmpty()) {
-        job->add(decodeOutput(line) + "\n");        // not what was expected: shown as it is
-        m_claudeLast = 1;
+        say(decodeOutput(line));            // not what was expected: shown as it is
+        m_claudeGap = true;
         return;
     }
     const QString session = o.value("session_id").toString();
@@ -1474,18 +1496,13 @@ void Kernel::claudeSaid(const QByteArray &line)
     if (!o.value("parent_tool_use_id").isNull() && !o.value("parent_tool_use_id").isUndefined())
         return;         // what a helper it started is doing: its own affair
     const QString type = o.value("type").toString();
-    auto ended = [job] { return job->items.isEmpty() || job->items.last().text.endsWith('\n'); };
     if (type == "stream_event") {
         const QJsonObject event = o.value("event").toObject(), delta = event.value("delta").toObject();
-        // (what it says after doing something, or after saying something else, starts a paragraph of its own)
-        if (event.value("type").toString() == "content_block_start" && event.value("content_block").toObject().value("type").toString() == "text"
-            && m_claudeLast == 1 && !ended())
-            job->add("\n\n");
+        if (event.value("type").toString() == "content_block_start" && event.value("content_block").toObject().value("type").toString() == "text")
+            m_claudeGap = m_claudeSpoke;
         const QString text = delta.value("type").toString() == "text_delta" ? delta.value("text").toString() : QString();
-        if (text.isEmpty())
-            return;
-        job->add((m_claudeLast == 2 ? QStringLiteral("\n") : QString()) + text);
-        m_claudeLast = 1;
+        if (!text.isEmpty())
+            say(text);
     }
     else if (type == "assistant") {
         for (const QJsonValue &v : o.value("message").toObject().value("content").toArray()) {
@@ -1505,14 +1522,11 @@ void Kernel::claudeSaid(const QByteArray &line)
             on = on.section('\n', 0, 0);
             if (on.size() > 110)
                 on = on.left(107) + "...";
-            job->add((ended() ? QString() : QStringLiteral("\n")) + (m_claudeLast == 1 ? QStringLiteral("\n") : QString())
-                     + QString::fromUtf8("\xE2\x80\xBA ") + block.value("name").toString() + (on.isEmpty() ? QString() : " " + on) + "\n");
-            m_claudeLast = 2;
+            job->add(QString::fromUtf8("\xE2\x80\xBA ") + block.value("name").toString() + (on.isEmpty() ? QString() : " " + on) + "\n", Item::Step);
+            m_claudeGap = m_claudeSpoke;
         }
     }
     else if (type == "result") {
-        if (m_claudeLast == 1 && !ended())
-            job->add("\n");
         if (o.value("is_error").toBool()) {
             m_claudeFailed = true;
             const QString why = o.value("result").toString();
@@ -1532,7 +1546,7 @@ void Kernel::claudeSaid(const QByteArray &line)
                 refused << what;
         }
         if (!refused.isEmpty())
-            job->add("\nNot allowed: " + refused.join(", ") + ".\n(Cell > Claude Cells says what Claude may do from a cell.)\n", Item::Error);
+            job->add("Not allowed: " + refused.join(", ") + ".\n(Cell > Claude Cells says what Claude may do from a cell.)\n", Item::Error);
     }
 }
 

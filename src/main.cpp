@@ -8,6 +8,7 @@
 #include "recall.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
@@ -59,10 +60,10 @@ int main(int argc, char **argv)
                         "           the functions of a file, some lines of it, text on standard input;\n"
                         "           or where a name is a function's or a class's and how much it is used.\n"
                         "           Alone: the folders.\n"
-                        "       jotter --put [name | file:line | -] [--lang py]\n"
+                        "       jotter --put [name | file:line | file | -] [--lang py]\n"
                         "           from a cell of an open document: a cell put into that document, under it.\n"
                         "           A function of a learned folder, by its name or its place (the cell then\n"
-                        "           follows its file); or text on standard input, in a language.\n"
+                        "           follows its file); or a file's text, or text on standard input.\n"
                         "       jotter --pdf file.md out.pdf [a4|letter]\n"
                         "           the document printed to a PDF, as Export as PDF does, with no window.\n");
             return 0;
@@ -150,6 +151,10 @@ int main(int argc, char **argv)
             bool ok = jot::cellAsked(recall, what, text, lang, &info, &code, &said);
             if (ok)
                 said = jot::Editor::giveCell(page, info, code, &ok);
+            // (a file Claude wrote for this, in the folder that is for it: its work is done)
+            const QString cells = qEnvironmentVariable("JOTTER_CELLS"), path = QFileInfo(what).absoluteFilePath();
+            if (ok && !cells.isEmpty() && QFileInfo(what).isFile() && QDir::cleanPath(path).startsWith(QDir::cleanPath(cells) + "/"))
+                QFile::remove(path);
             std::fputs(said.toUtf8().constData(), stdout);
             return ok ? 0 : 1;
         }

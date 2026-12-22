@@ -408,7 +408,7 @@ A file that is not a document (a script, a config: anything but `.md` and `.txt`
 
 ## Asking Claude
 
-A cell whose language is `claude` is something asked of [Claude Code](https://claude.com/claude-code), which has to be installed and signed in. It works in the folder this document is in. What you type leaves the cell when it is sent, and the conversation builds up under it. **Ctrl+Alt+A** makes one.
+A cell whose language is `claude` is something asked of [Claude Code](https://claude.com/claude-code), which has to be installed and signed in. It works in the folder this document is in. What you type leaves the cell when it is sent, and the conversation builds up in a *response* cell under it. What Claude did on the way (the files it read, the commands it ran) is folded away between the two as a *thinking* cell: double-click it to look. **Ctrl+Alt+A** makes one.
 
 ```claude
 What is in this folder? Two sentences.

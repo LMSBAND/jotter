@@ -16,6 +16,7 @@
 #include <memory>
 #include <QProcess>
 #include <QQueue>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QVector>
 #include <functional>
@@ -47,8 +48,9 @@ class Kernel : public QObject
     Q_OBJECT
 public:
     struct Item {
-        enum Type { Text, Error, Image } type;
-        QString text;           // what was printed, or (Image) the file name written into figdir
+        enum Type { Text, Error, Image, Step } type;
+        QString text;           // what was printed, or (Image) the file name written into figdir; (Step, of a
+                                // claude cell) what Claude did on the way to what it said, a line for each thing
     };
     using Done = std::function<void(const QVector<Item> &items, bool ok)>;
 
@@ -185,8 +187,10 @@ private:
     QProcess *m_once = nullptr;     // a one-shot process
     QByteArray m_onceOut;           // what it has printed so far
     QByteArray m_claudeBuf;         // (a claude cell) what Claude Code has sent that is not dealt with yet
+    std::unique_ptr<QTemporaryDir> m_cells;     // ...where it writes the text of a cell it gives the page (see runClaude)
     QString m_claudeSession;
-    int m_claudeLast = 0;           // what was shown last: 1 what it said, 2 what it did
+    bool m_claudeSpoke = false;     // it has said something in this run...
+    bool m_claudeGap = false;       // ...and what it says next is a paragraph of its own
     bool m_claudeFailed = false;
     QByteArray m_said;              // the last of that, and of what it wrote to its terminal (a question, mostly)
     bool m_passwordPrompt = false;

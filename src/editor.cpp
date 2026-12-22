@@ -962,6 +962,21 @@ void Editor::typeKey(QKeyEvent *e)
     QTextCursor c = textCursor();
     if (guardOutput(e, c))
         return;
+    if (c.hasSelection()) {
+        if (e->matches(QKeySequence::Cut)) {
+            cut();
+            return;
+        }
+        // a key that replaces what is selected: not the cells in it
+        const bool typing = !e->text().isEmpty() && e->text().at(0).isPrint() && !(mods & (Qt::ControlModifier | Qt::AltModifier));
+        const bool deletes = key == Qt::Key_Backspace || key == Qt::Key_Delete;
+        if (typing || deletes || ((key == Qt::Key_Return || key == Qt::Key_Enter) && mods == Qt::NoModifier)) {
+            const Spared spared = spareCells();
+            if (spared == Stripped && deletes)
+                return;
+            c = textCursor();
+        }
+    }
     if (key == Qt::Key_Return || key == Qt::Key_Enter) {
         if (mods == Qt::AltModifier) {
             paragraphBelow();
@@ -1598,7 +1613,10 @@ void Editor::showLive()
     if (items.isEmpty())
         return;         // nothing yet: what it printed last time stays until there is
     const bool typing = inRunningOutput(textCursor());
-    setOutputs(head, conversation(items), true);
+    if (m_asking)
+        showClaude(head, items, true);
+    else
+        setOutputs(head, items, true);
     if (typing)
         toOutputEnd(head);
 }
@@ -1612,6 +1630,77 @@ void Editor::toOutputEnd(const QTextBlock &head)
     c.setPosition(last.position() + last.length() - 1);
     setTextCursor(c);
     ensureCursorVisible();
+}
+
+Editor::Spared Editor::spareCells(bool strip)
+{
+    QTextCursor c = textCursor();
+    if (!c.hasSelection() || c.currentTable() || tableOf(document()->findBlock(c.anchor())))
+        return Fine;
+    QTextDocument *doc = document();
+    const int a = c.selectionStart(), b = c.selectionEnd();
+    // an end of it in a cell's code: the part of it that is in that cell
+    for (int end : {c.position(), c.anchor()}) {
+        const QTextBlock block = doc->findBlock(end);
+        if (kindOf(block) != Code)
+            continue;
+        const QTextBlock tail = runLast(block);
+        const int from = runFirst(block).position(), to = tail.position() + tail.length() - 1;
+        if (a >= from && b <= to)
+            return Fine;            // all of it is
+        const bool forward = c.position() >= c.anchor();
+        const int lo = qMax(a, from), hi = qMin(b, to);
+        c.setPosition(forward ? lo : hi);
+        c.setPosition(forward ? hi : lo, QTextCursor::KeepAnchor);
+        setTextCursor(c);
+        emit status(tr("Only what was selected inside the cell is replaced: a cell is taken out by its own \xC3\x97."));
+        return Clipped;
+    }
+    // cells inside it (each with what it printed): what is selected around them
+    QVector<QPair<int, int>> around;
+    int at = a;
+    bool cells = false;
+    for (QTextBlock block = doc->findBlock(a); block.isValid() && block.position() <= b; block = block.next()) {
+        const QTextBlock head = cellHead(block);
+        if (!head.isValid() || tableOf(block))
+            continue;
+        const QTextBlock last = cellEnd(head);
+        const int from = head.position(), to = last.position() + last.length() - 1;
+        cells = true;
+        if (from - 1 > at)
+            around.append({at, from - 1});          // (as far as the end of the line above the cell)
+        at = qMax(at, to + 1);
+        block = last;
+    }
+    if (!cells)
+        return Fine;
+    if (b > at)
+        around.append({at, b});
+    if (!strip)
+        return Stripped;
+    c.beginEditBlock();
+    for (int i = around.size() - 1; i >= 0; --i) {
+        c.setPosition(around[i].first);
+        c.setPosition(around[i].second, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+    }
+    c.setPosition(around.isEmpty() ? a : around.first().first);
+    c.endEditBlock();
+    setTextCursor(c);
+    emit status(tr("The cells that were selected stay: a cell is taken out by its own \xC3\x97."));
+    return Stripped;
+}
+
+void Editor::cut()
+{
+    switch (spareCells(false)) {
+    case Stripped:
+        QTextEdit::copy();          // (all of it, the cells too: pasted, they are copies)
+        spareCells();
+        break;
+    default:
+        QTextEdit::cut();
+    }
 }
 
 // What a cell printed is changed by running the cell again (or clearing it),
@@ -2441,6 +2530,8 @@ void Editor::insertFromMimeData(const QMimeData *source)
         showLive();
         return;
     }
+    if (spareCells() != Fine)       // (what is pasted replaces what is selected: not the cells in it)
+        c = textCursor();
     if (kindOf(c.block()) == Output && kindOf(document()->findBlock(c.selectionStart())) == Output) {
         paragraphBelow();       // not into what a cell printed (see guardOutput): on a line of its own below the cell
         c = textCursor();
@@ -2516,15 +2607,19 @@ bool Editor::importFile(const QString &path)
 void Editor::pastePlain()
 {
     const QMimeData *data = QApplication::clipboard()->mimeData();
-    if (data && data->hasText())
+    if (data && data->hasText()) {
+        spareCells();
         textCursor().insertText(data->text());
+    }
 }
 
 void Editor::pasteMarkdown()
 {
     const QMimeData *data = QApplication::clipboard()->mimeData();
-    if (data && data->hasText())
+    if (data && data->hasText()) {
+        spareCells();
         pasteMarkdownText(data->text(), true);
+    }
 }
 
 // ---- painting ---------------------------------------------------------------

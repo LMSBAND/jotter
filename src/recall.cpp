@@ -1207,7 +1207,7 @@ void readCells(const QStringList &lines, bool all, Reading *into)
                 break;
         }
         const QString lang = langName(m.captured(2));
-        if (lang != "output")
+        if (lang != "output" && lang != "response" && lang != "thinking")
             readCode(lines.mid(i + 1, end - i - 1), lang, true, all, i + 2, into);
         i = end;
     }
@@ -2471,7 +2471,7 @@ QString seenSaid(const Recall &recall, const QString &what, const QString &text,
             while (end < lines.size() && lines[end].trimmed() != m.captured(1))
                 ++end;
             const QString name = langName(m.captured(2));
-            if (!name.isEmpty() && name != "output" && name != "error" && name != "claude")
+            if (!name.isEmpty() && name != "output" && name != "error" && name != "claude" && name != "response" && name != "thinking")
                 pieces.append({i + 2, QStringLiteral("%1 cell").arg(name), lines.mid(i + 1, end - i - 1).join('\n'), name});
             i = end;
         }
@@ -2523,6 +2523,20 @@ bool cellAsked(const Recall &recall, const QString &what, const QString &text, c
         }
         return false;
     }
+    // a file: its text
+    if (QFileInfo(what).isFile()) {
+        QFile f(what);
+        if (QFileInfo(what).size() > kLongest || !f.open(QIODevice::ReadOnly)) {
+            *said = QStringLiteral("%1 cannot be read, or is too long to be a cell.\n").arg(what);
+            return false;
+        }
+        const QByteArray bytes = f.readAll();
+        if (bytes.contains('\0')) {
+            *said = QStringLiteral("%1 is not a file of text.\n").arg(what);
+            return false;
+        }
+        return cellAsked(recall, QStringLiteral("-"), QString::fromUtf8(bytes), lang.isEmpty() ? fileLanguage(what) : lang, info, code, said);
+    }
     if (recall.folders().isEmpty()) {
         *said = QStringLiteral("Jotter has not learned any folder yet (Cell > Seen Before > Learn a Folder).\n");
         return false;
@@ -2566,7 +2580,7 @@ bool cellAsked(const Recall &recall, const QString &what, const QString &text, c
     static const QRegularExpression name(QStringLiteral(R"(^(?:[A-Za-z_]\w*(?:::|\.))*([A-Za-z_]\w*)$)"));
     const QRegularExpressionMatch named = name.match(what);
     if (!named.hasMatch()) {
-        *said = QStringLiteral("%1 is not a function's name, nor a line of a file (FILE:LINE).\n").arg(what);
+        *said = QStringLiteral("%1 is not a function's name, nor a file, nor a line of one (FILE:LINE).\n").arg(what);
         return false;
     }
     QVector<Recall::Known::At> functions;

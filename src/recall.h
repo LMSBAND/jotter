@@ -217,6 +217,7 @@ QString seenSaid(const Recall &recall, const QString &what, const QString &text 
 // what:
 //     a name          the function of that name in a learned folder: a cell that follows its file
 //     file:line       the function that is there (a name can be several functions': --seen says where each is)
+//     a file          its text, as a cell in the language its name says (or `lang`): the cell does not follow it
 //     "-"             `text`, as a cell in `lang`
 // true: its fence line and text. false: there is no such cell, and `said` is why.
 bool cellAsked(const Recall &recall, const QString &what, const QString &text, const QString &lang,

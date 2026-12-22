@@ -136,6 +136,7 @@ public slots:
     void refreshValues();                   // work every live value out again, in the Python session
     void insertRule();
     void paragraphBelow();
+    void cut();                             // (QTextEdit's, with the cells in what is selected spared)
     void pastePlain();
     void pasteMarkdown();
     bool importFile(const QString &path);   // a Markdown or text file, into this document at the cursor
@@ -201,6 +202,14 @@ private:
     void typeKey(QKeyEvent *e);
     bool handleEnter(QTextCursor &c);
     bool guardOutput(QKeyEvent *e, QTextCursor &c);   // a key that would edit what a cell printed: eaten
+    // A cell is taken out by its own ×, and by nothing typed, pasted or cut. A
+    // selection that an edit is about to replace, and that would take a cell
+    // with it, is first made one that does not. With an end of it in a cell's
+    // code it becomes the part of it in that cell (Clipped): a drag over the
+    // code that overshot. With whole cells inside it, what is around them goes
+    // at once and they stay (Stripped); the cursor is left where that began.
+    enum Spared { Fine, Clipped, Stripped };
+    Spared spareCells(bool strip = true);           // strip false: only say what would be done, where it is Stripped
     bool terminalKey(QKeyEvent *e);                 // a key typed into a running cell's output: the cell's input
     QVector<int> valuePositions(QStringList *exprs) const;
     void applyValues(const QStringList &exprs, const QJsonArray &values);
@@ -286,11 +295,20 @@ private:
     QString m_typed;                                // typed into the running cell, not yet sent (Enter sends it)
     bool m_asking = false;                          // the running cell is a claude cell...
     QString m_asked;                                // ...this was asked in it...
-    QVector<Kernel::Item> m_saidBefore;             // ...and this was under it already
+    QString m_saidBefore;                           // ...and this was said under it already
     QTextCursor m_lastPut;                          // in the cell that was last given to the page in this run (putCell); null: none yet
     QLocalServer *m_door = nullptr;                 // where `jotter --put` reaches this page
-    QVector<Kernel::Item> said(const QTextBlock &head) const;
-    QVector<Kernel::Item> conversation(const QVector<Kernel::Item> &items) const;
+    // a claude cell's own cells, under it: what Claude did (thinking, folded) and what it said (response)
+    QTextBlock claudePart(const QTextBlock &head, const QString &which) const;      // the one of that name, or invalid
+    QTextBlock claudeEnd(const QTextBlock &head) const;
+    void setThinking(const QTextBlock &head, const QString &steps);
+    void setResponse(const QTextBlock &head, const QString &text);
+    QString responseText(const QVector<Kernel::Item> &items) const;
+    void showClaude(const QTextBlock &head, const QVector<Kernel::Item> &items, bool live);
+    struct RunEdit { int steps = 0, at = -1, user = 0, anchor = 0; bool endsThere = false; };
+    RunEdit beginRunEdit(QTextCursor &c, int at);   // an edit a run makes under its cell...
+    void endRunEdit(QTextCursor &c, const RunEdit &e);
+    void removeBelow(QTextCursor &c, const QTextBlock &above, const QTextBlock &last);
     QTimer *m_live = nullptr;                       // output arriving is shown at most this often
     int m_liveSteps = -1;                           // the undo depth after the running cell's last output: the next joins it
     bool m_touched = false;                         // keys pressed elsewhere since the cell started: the cursor is left where it is
