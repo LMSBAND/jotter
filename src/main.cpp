@@ -60,6 +60,11 @@ int main(int argc, char **argv)
                         "           the functions of a file, some lines of it, text on standard input;\n"
                         "           or where a name is a function's or a class's and how much it is used.\n"
                         "           Alone: the folders.\n"
+                        "       jotter --seen name | some words | folder | --in file-or-folder\n"
+                        "           looked up, as in a reference: a name's functions with their heads, what is\n"
+                        "           written about them, what they call and which functions use them; what\n"
+                        "           fits some words (no word need be a whole name); what is in a folder, or\n"
+                        "           (--in) a file. Words with --in: only what is in there.\n"
                         "       jotter --put [name | file:line | file | -] [--lang py]\n"
                         "           from a cell of an open document: a cell put into that document, under it.\n"
                         "           A function of a learned folder, by its name or its place (the cell then\n"
@@ -104,12 +109,14 @@ int main(int argc, char **argv)
             QCoreApplication app(argc, argv);
             QCoreApplication::setOrganizationName("jotter");
             QCoreApplication::setApplicationName("jotter");
-            QString what, lang, text;
+            QString what, lang, text, under;
             for (int j = i + 1; j < argc; ++j) {
                 if (!std::strcmp(argv[j], "--lang") && j + 1 < argc)
                     lang = QString::fromLocal8Bit(argv[++j]);
-                else if (what.isEmpty())
-                    what = QString::fromLocal8Bit(argv[j]);
+                else if (!std::strcmp(argv[j], "--in") && j + 1 < argc)
+                    under = QString::fromLocal8Bit(argv[++j]);
+                else        // (words need no quotes: jotter --seen write a png)
+                    what += (what.isEmpty() ? "" : " ") + QString::fromLocal8Bit(argv[j]);
             }
             if (what == "-") {
                 QFile in;
@@ -121,7 +128,7 @@ int main(int argc, char **argv)
                 recall.refresh();       // as the window keeps them: what has changed in the folders since is read first
             else
                 recall.load();
-            std::fputs(jot::seenSaid(recall, what, text, lang).toUtf8().constData(), stdout);
+            std::fputs(jot::seenSaid(recall, what, text, lang, under).toUtf8().constData(), stdout);
             return 0;
         }
         if (!std::strcmp(argv[i], "--put")) {

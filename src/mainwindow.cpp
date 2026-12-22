@@ -1685,10 +1685,11 @@ void MainWindow::fillFolders()
     for (const Recall::Folder &f : m_recall.folders()) {
         QStringList files;
         if (f.read.isEmpty())
-            files = f.files;
+            files = f.files;        // (learned before the files read were kept)
         else
             for (const Recall::Read &r : f.read)
-                files << r.file;
+                if (Recall::branchOf(r.file).isEmpty() && !r.file.endsWith("@@"))
+                    files << r.file;
         auto *top = new QTreeWidgetItem(m_folderTree, {QFileInfo(f.path).fileName()});
         QFont bold = m_folderTree->font();
         bold.setBold(true);

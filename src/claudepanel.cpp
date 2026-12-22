@@ -2,7 +2,15 @@
 
 #include "model.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
+#include <QImageReader>
+#include <QLocale>
+#include <QTimer>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -35,13 +43,32 @@ ClaudePanel::ClaudePanel(QWidget *parent) : QWidget(parent)
     m_ask->installEventFilter(this);
     m_send = new QPushButton(tr("Send"), this);
     m_send->setObjectName("claudeSend");
+    m_after = new QPushButton(tr("After This"), this);      // beside Stop, while Claude works
+    m_after->setObjectName("claudeAfter");
+    m_after->setToolTip(tr("Leave what is typed as a note for Claude: it is asked when Claude is done with this"));
+    m_after->hide();
+    m_waiting = new QLabel(this);
+    m_waiting->setObjectName("claudeWaiting");
+    m_waiting->setTextFormat(Qt::PlainText);
+    m_waiting->setEnabled(false);
+    m_waiting->hide();
+    m_bubbles = new QWidget(this);
+    m_bubbles->setObjectName("claudeMade");
+    m_bubbleColumn = new QVBoxLayout(m_bubbles);
+    m_bubbleColumn->setContentsMargins(0, 0, 0, 0);
+    m_bubbleColumn->setSpacing(6);
+    m_bubbles->hide();
     auto *row = new QHBoxLayout;
     row->addWidget(m_doing, 1);
+    row->addWidget(m_after);
     row->addWidget(m_send);
     column->addWidget(m_log, 1);
+    column->addWidget(m_bubbles);
+    column->addWidget(m_waiting);
     column->addWidget(m_ask);
     column->addLayout(row);
     connect(m_send, &QPushButton::clicked, this, [this] { busy() ? stop() : send(); });
+    connect(m_after, &QPushButton::clicked, this, [this] { later(m_ask->toPlainText()); });
     connect(&m_kernel, &Kernel::printed, this, [this] { show(m_kernel.output(), true); });
 }
 
@@ -65,9 +92,12 @@ void ClaudePanel::typeIn()
 void ClaudePanel::send()
 {
     const QString text = m_ask->toPlainText().trimmed();
-    if (text.isEmpty() || busy())
+    if (text.isEmpty())
         return;
-    emit asking(text);
+    if (busy())
+        later(text);            // (Enter while it works: for when it is done)
+    else
+        emit asking(text);
 }
 
 void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cwd, const QString &figdir)
@@ -75,8 +105,12 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
     if (busy() || text.trimmed().isEmpty())
         return;
     m_asked = text.trimmed();
-    m_ask->clear();
+    if (m_ask->toPlainText().trimmed() == m_asked)
+        m_ask->clear();         // (a note that waited is asked while something else may be being typed)
+    m_cwd = cwd;
+    m_stopped = false;
     m_send->setText(tr("Stop"));
+    m_after->show();
     show({}, true);
     QString info = QStringLiteral("claude panel=\"1\"");
     info = withInfoValue(withInfoValue(info, "resume", m_session), "doc", doc);
@@ -87,14 +121,146 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
         m_before = said();
         m_asked.clear();
         m_send->setText(tr("Send"));
+        m_after->hide();
         m_doing->clear();
+        showMade(m_kernel.claudeMade());
+        const QString next = m_later;
+        m_later.clear();
+        m_waiting->hide();
         emit done();
+        if (next.isEmpty())
+            return;
+        if (m_stopped) {        // stopped: it is not asked more, and the note is not lost
+            const QString typed = m_ask->toPlainText().trimmed();
+            m_ask->setPlainText(typed.isEmpty() ? next : next + "\n\n" + typed);
+        } else {
+            QTimer::singleShot(0, this, [this, next] { emit asking(next); });
+        }
     });
 }
 
 void ClaudePanel::stop()
 {
+    m_stopped = true;
     m_kernel.interrupt();
+}
+
+void ClaudePanel::later(const QString &text)
+{
+    const QString note = text.trimmed();
+    if (note.isEmpty() || !busy())
+        return;
+    m_later += (m_later.isEmpty() ? "" : "\n\n") + note;
+    if (m_ask->toPlainText().trimmed() == note)
+        m_ask->clear();
+    m_waiting->setText(m_waiting->fontMetrics().elidedText(tr("After this: %1").arg(QString(m_later).replace('\n', ' ')), Qt::ElideRight,
+                                                           qMax(200, width() - 24)));
+    m_waiting->setToolTip(m_later);
+    m_waiting->show();
+}
+
+// ---- what Claude made --------------------------------------------------------------
+
+static QString sizeSaid(qint64 bytes)
+{
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+}
+
+QStringList ClaudePanel::made() const
+{
+    QStringList files;
+    for (const QFrame *bubble : m_bubbles->findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly))
+        files << bubble->property("file").toString();
+    return files;
+}
+
+void ClaudePanel::showMade(const QString &folder)
+{
+    if (folder.isEmpty())
+        return;
+    const QStringList have = made();
+    const QFileInfoList files = QDir(folder).entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Time | QDir::Reversed);
+    for (const QFileInfo &file : files) {
+        const QString path = file.absoluteFilePath();
+        if (have.contains(path))
+            continue;
+        auto *bubble = new QFrame(m_bubbles);
+        bubble->setObjectName("claudeBubble");
+        bubble->setProperty("file", path);
+        bubble->setStyleSheet("QFrame#claudeBubble { border: 1px solid palette(mid); border-radius: 14px; background: palette(base); }");
+        auto *across = new QHBoxLayout(bubble);
+        across->setContentsMargins(10, 8, 10, 8);
+        across->setSpacing(10);
+        // a picture as itself, small
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const QSize full = reader.size();
+        if (reader.canRead() && full.isValid()) {
+            reader.setScaledSize(full.scaled(QSize(120, 90), Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+            const QImage small = reader.read();
+            if (!small.isNull()) {
+                auto *picture = new QLabel(bubble);
+                picture->setObjectName("claudeBubblePicture");
+                picture->setPixmap(QPixmap::fromImage(small));
+                across->addWidget(picture);
+            }
+        }
+        auto *name = new QLabel(bubble);
+        name->setObjectName("claudeBubbleName");
+        name->setTextFormat(Qt::PlainText);
+        name->setWordWrap(true);
+        name->setText(file.fileName() + "\n" + (full.isValid() ? tr("%1 \u00d7 %2, %3").arg(full.width()).arg(full.height()).arg(sizeSaid(file.size()))
+                                                               : sizeSaid(file.size())));
+        across->addWidget(name, 1);
+        auto *save = new QPushButton(tr("Save\u2026"), bubble);
+        save->setObjectName("claudeBubbleSave");
+        auto *gone = new QPushButton(tr("Remove"), bubble);
+        gone->setObjectName("claudeBubbleRemove");
+        across->addWidget(save);
+        across->addWidget(gone);
+        connect(save, &QPushButton::clicked, this, [this, path] { keep(path); });
+        connect(gone, &QPushButton::clicked, this, [this, path] { remove(path); });
+        m_bubbleColumn->addWidget(bubble);
+    }
+    m_bubbles->setVisible(!made().isEmpty());
+}
+
+bool ClaudePanel::keep(const QString &file, const QString &to)
+{
+    if (!made().contains(file))
+        return false;
+    QString where = to;
+    if (where.isEmpty()) {
+        const QString dir = m_cwd.isEmpty() ? QDir::homePath() : m_cwd;
+        where = QFileDialog::getSaveFileName(this, tr("Save What Claude Made"), dir + "/" + QFileInfo(file).fileName());
+    }
+    if (where.isEmpty())
+        return false;           // (changed their mind: the bubble stays)
+    if (QFileInfo(where).absoluteFilePath() != QFileInfo(file).absoluteFilePath()) {
+        QFile::remove(where);   // (the dialog asked before writing over one that is there)
+        if (!QFile::copy(file, where)) {
+            note(tr("%1 could not be saved to %2.").arg(QFileInfo(file).fileName(), QDir::toNativeSeparators(where)));
+            return false;
+        }
+    }
+    const bool was = busy();
+    remove(file);
+    if (!was)
+        note(tr("Saved %1").arg(QDir::toNativeSeparators(where)));
+    return true;
+}
+
+void ClaudePanel::remove(const QString &file)
+{
+    for (QFrame *bubble : m_bubbles->findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly)) {
+        if (bubble->property("file").toString() != file)
+            continue;
+        QFile::remove(file);
+        bubble->setObjectName(QString());       // (it is gone now, not when the events come round)
+        bubble->hide();
+        bubble->deleteLater();
+    }
+    m_bubbles->setVisible(!made().isEmpty());
 }
 
 void ClaudePanel::forget()
@@ -104,8 +270,12 @@ void ClaudePanel::forget()
     m_session.clear();
     m_before.clear();
     m_asked.clear();
+    m_later.clear();
+    m_waiting->hide();
     m_log->clear();
     m_doing->clear();
+    for (const QString &file : made())
+        remove(file);
 }
 
 QStringList ClaudePanel::ideas(const QString &text)

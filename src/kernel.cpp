@@ -1315,6 +1315,12 @@ static QString jotterDir()
 #endif
 }
 
+QString Kernel::claudeMade() const
+{
+    const QString made = m_cells && m_cells->isValid() ? QDir::fromNativeSeparators(m_cells->path()) + "/made" : QString();
+    return !made.isEmpty() && QFileInfo(made).isDir() ? made : QString();
+}
+
 void Kernel::runClaude(Job *job)
 {
     const QString program = claudeProgram();
@@ -1361,7 +1367,11 @@ void Kernel::runClaude(Job *job)
                                                        "command `jotter --seen`: `jotter --seen FILE` says which functions of a "
                                                        "file are somewhere else in those folders too, `jotter --seen FILE:FROM-TO` "
                                                        "the same of those lines, `jotter --seen NAME` where a function or class of "
-                                                       "that name is and how much the name is used, and `jotter --seen` alone "
+                                                       "that name is (its head, what is written about it, what it calls, which "
+                                                       "functions use it), `jotter --seen SOME WORDS` the functions and classes "
+                                                       "those words fit, where no word need be a whole name, `jotter --seen "
+                                                       "FOLDER` what is in a folder and `jotter --seen --in FILE` in a file "
+                                                       "(add `--in PATH` to words to look only there), and `jotter --seen` alone "
                                                        "which folders it has learned. Use it when asked whether code was seen or "
                                                        "written before, is a copy, or where something is, and before writing code "
                                                        "that may be there already.")
@@ -1396,6 +1406,13 @@ void Kernel::runClaude(Job *job)
         prompt.replace("as a cell of its own, under this one,", "as a cell of its own, under the cell the cursor is in,");
         prompt += QStringLiteral(" You work on the document: what is asked for is to end up in it, as cells put in or changed, "
                                  "and your reply says in a line or two what you did there.");
+        if (!cells.isEmpty() && QDir().mkpath(cells + "/made")) {
+            prompt += QStringLiteral(" A file that is asked for and is not text for the document (a picture as a jpg or png, a "
+                                     "table as a csv, a pdf) you make in the folder %1, under the name it should be saved as, "
+                                     "and nowhere else. It is then shown in your window, a picture as itself, where the user "
+                                     "saves it where they want it or removes it: say in a line what it is, not where it is.")
+                              .arg(cells + "/made");
+        }
     }
     args << "--append-system-prompt" << prompt;
 
@@ -1430,6 +1447,8 @@ void Kernel::runClaude(Job *job)
         env.insert("PATH", jotter + QDir::listSeparator() + env.value("PATH"));     // first: this Jotter, not another that is about
     if (!cells.isEmpty())
         env.insert("JOTTER_CELLS", cells);      // (`jotter --put` takes a file it has put in out of there)
+    if (!cells.isEmpty() && QFileInfo(cells + "/made").isDir())
+        env.insert("JOTTER_MADE", cells + "/made");
     p->setProcessEnvironment(env);
     connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
         if (p != m_once)

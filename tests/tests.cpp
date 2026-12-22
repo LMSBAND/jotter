@@ -4488,6 +4488,75 @@ static void test_recall()
             Recall none(code.path() + "/none.dat");
             CHECK(seenSaid(none, copy).startsWith("Jotter has not learned any folder yet"));
 
+            // looked up, as in a reference: a function says its head and what is written about it,
+            // which functions use its name and what it calls; no word has to be a whole name
+            {
+                QTemporaryDir ref;
+                auto file = [&](const QString &name, const QByteArray &bytes) {
+                    QDir().mkpath(QFileInfo(ref.path() + "/" + name).absolutePath());
+                    QFile f(ref.path() + "/" + name);
+                    f.open(QIODevice::WriteOnly);
+                    f.write(bytes);
+                };
+                const QByteArray tally = "def tally_planes(echoes, width=3,\n                 depth=2):\n"
+                                         "    \"\"\"Every echo votes for a plane.\n\n    More of it.\n    \"\"\"\n"
+                                         "    seen = {}\n    for e in echoes:\n        seen[e] = seen.get(e, 0) + width\n    return seen\n";
+                file("lib/echo.py", "import math\n\n\n" + tally + "\n\n# Which of two echoes came first.\n# (ties go to the left)\n"
+                                    "def earlier(a, b):\n    return a if a <= b else b\n\n\n"
+                                    "# one side of the head\nclass Ear:\n    def hear(self, echoes):\n"
+                                    "        first = earlier(echoes[0], echoes[1])\n        return tally_planes(echoes), first\n");
+                file("lib/copy.py", tally);                         // the same function, in another file
+                file("tools/draw.gd", "## Put a dot on the map.\nfunc plot_dot(at, colour):\n\tdraw_circle(at, 2.0, colour)\n\n"
+                                      "func redraw():\n\tplot_dot(Vector2.ZERO, Color.RED)\n\tplot_dot(Vector2.ONE, Color.RED)\n");
+                Recall book(ref.path() + "/kept.dat");
+                CHECK(book.learn(ref.path()));
+                QString said = seenSaid(book, "tally_planes");
+                CHECK(said.contains("function tally_planes: " + ref.path() + "/lib/copy.py:1\n"));
+                CHECK(said.contains("    def tally_planes(echoes, width=3, depth=2)\n"));       // its head, on one line
+                CHECK(said.contains("    Every echo votes for a plane.\n"));                    // the string it begins with
+                CHECK(said.contains("    the same text at: " + ref.path() + "/lib/echo.py:4\n")); // said once
+                CHECK_EQ(said.count("function tally_planes"), 1);
+                CHECK(said.contains("In the functions:\n  hear (" + ref.path() + "/lib/echo.py:24)"));
+                said = seenSaid(book, "earlier");
+                CHECK(said.contains("    Which of two echoes came first.\n"));                  // the comment over it: its first line
+                said = seenSaid(book, "hear");
+                CHECK(said.contains("    calls: earlier, tally_planes\n"));
+                said = seenSaid(book, "plot_dot");
+                CHECK(said.contains("    func plot_dot(at, colour)\n    Put a dot on the map.\n"));
+                CHECK(said.contains("  redraw (" + ref.path() + "/tools/draw.gd:5) 2 times"));
+                // a part of a name
+                said = seenSaid(book, "plane");
+                CHECK(said.startsWith("No function or class in the learned folders is called plane.\n"));
+                CHECK(said.contains("\nWith plane in the name:\n  function tally_planes: "));
+                CHECK(seenSaid(book, "tallyplanes").contains("  function tally_planes: "));
+                CHECK(seenSaid(book, "tally_plants").startsWith("Nothing in the learned folders is called tally_plants"));
+                // words
+                said = seenSaid(book, "which echo came first");
+                CHECK(said.startsWith("What fits \"which echo came first\", the likeliest first:\n  function earlier: "));
+                said = seenSaid(book, "dots on a map");
+                CHECK(said.section('\n', 1, 1).startsWith("  function plot_dot: "));
+                CHECK(seenSaid(book, "dots on a map", QString(), QString(), ref.path() + "/lib").startsWith("Nothing in the learned folders fits"));
+                CHECK(seenSaid(book, "zebra crossing").startsWith("Nothing in the learned folders fits \"zebra crossing\"."));
+                QVector<Recall::Entry> found = book.find("planes");
+                CHECK_EQ(found.size(), 1);
+                CHECK_EQ(found.value(0).also.size(), 1);
+                CHECK_EQ(found.value(0).used, 3);                   // made twice, called once
+                // what is in a folder, and in a file
+                said = seenSaid(book, ref.path());
+                CHECK(said.startsWith(ref.path() + ": 3 files, 6 functions, 1 classes, "));
+                CHECK(said.contains("\nlib/echo.py (") && said.contains("  4: def tally_planes(echoes, width=3, depth=2)\n        Every echo votes for a plane.\n"));
+                CHECK(said.contains("  23: class Ear ") && said.contains(" one side of the head\n  24: def hear(self, echoes)\n"));
+                said = seenSaid(book, QString(), QString(), QString(), ref.path() + "/tools/draw.gd");
+                CHECK(said.startsWith(ref.path() + "/tools/draw.gd: 1 file, 2 functions, 0 classes, "));
+                CHECK(said.contains("  2: func plot_dot(at, colour)\n        Put a dot on the map.\n  5: func redraw()\n"));
+                CHECK(seenSaid(book, code.path()).contains("is not in a folder Jotter has learned"));
+                // what was learned before a function said anything of itself is read again
+                Recall again(ref.path() + "/kept.dat");
+                CHECK(again.load());
+                CHECK_EQ(again.refresh(), 0);
+                CHECK(seenSaid(again, "earlier").contains("    Which of two echoes came first.\n"));
+            }
+
             // ...and what `jotter --put` gives a document: a function of the folder, as a cell that follows its file
             QString info, text, why, info2, text2;
             CHECK(cellAsked(r, "gain", QString(), QString(), &info, &text, &why));
@@ -5210,6 +5279,101 @@ static void test_recall()
         }
     }
 
+    // a folder inside a learned one is not learned by itself, and one around learned ones takes their place
+    {
+        QTemporaryDir top;
+        QDir(top.path()).mkpath("outer/inner");
+        for (const char *name : {"outer/a.py", "outer/inner/b.py"}) {
+            QFile f(top.filePath(name));
+            CHECK(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray("def ") + (name[6] == 'a' ? "first" : "second") + "(x, y):\n    z = x + y\n    return z * 2\n");
+        }
+        Recall r(top.path() + "/kept.dat");
+        CHECK(r.learn(top.filePath("outer/inner")));
+        CHECK(r.learn(top.filePath("outer")));
+        CHECK_EQ(r.folders().size(), 1);
+        CHECK_EQ(r.folders().first().path, top.filePath("outer"));
+        QString said;
+        CHECK(r.learn(top.filePath("outer/inner"), &said));
+        CHECK_EQ(r.folders().size(), 1);
+        CHECK(said.contains("which is learned"));
+        CHECK_EQ(r.known("second").defined.size(), 1);
+    }
+
+    // the branches of a git checkout that are not checked out are learned too, from git
+    {
+        QTemporaryDir top;
+        const QString repo = top.filePath("work/thing");
+        QDir().mkpath(repo);
+        auto git = [&](const QStringList &args) {
+            QProcess p;
+            p.setWorkingDirectory(repo);
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            for (const char *who : {"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"})
+                env.insert(who, "T");
+            for (const char *who : {"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"})
+                env.insert(who, "t@example.com");
+            p.setProcessEnvironment(env);
+            p.start("git", args);
+            return p.waitForFinished(20000) && p.exitCode() == 0;
+        };
+        auto write = [&](const QString &name, const QByteArray &text) {
+            QFile f(repo + "/" + name);
+            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            f.write(text);
+        };
+        const QByteArray kept = "def kept(a, b):\n    total = a + b\n    if total > 3:\n        total -= 1\n    return total\n";
+        const QByteArray elsewhere = "\n\ndef elsewhere(rows, width):\n    out = []\n    for row in rows:\n        if len(row) > width:\n"
+                                     "            out.append(row[:width])\n        else:\n            out.append(row)\n    return out\n";
+        if (git({"init", "-q", "-b", "main"})) {
+            write("lib.py", kept);
+            CHECK(git({"add", "."}) && git({"commit", "-q", "-m", "one"}));
+            CHECK(git({"checkout", "-q", "-b", "side/work"}));
+            write("lib.py", kept + elsewhere);
+            write("same.py", kept);         // (as lib.py is on main: nothing new in it)
+            CHECK(git({"add", "."}) && git({"commit", "-q", "-m", "three"}));
+            CHECK(git({"checkout", "-q", "main"}));
+
+            Recall r(top.path() + "/kept.dat");
+            CHECK(r.learn(top.filePath("work")));
+            const Recall::Folder &f = r.folders().first();
+            CHECK(f.files == QStringList({"thing/lib.py", "thing/lib.py@@side/work"}));
+            Recall::Known k = r.known("elsewhere");
+            CHECK_EQ(k.defined.size(), 1);
+            CHECK_EQ(k.defined.value(0).file, QString("thing/lib.py@@side/work"));
+            CHECK_EQ(k.defined.value(0).line, 8);
+            CHECK(Recall::place(k.defined.value(0).folder, k.defined.value(0).file, 8)
+                      .endsWith("work/thing/lib.py:8 [on the branch side/work, not checked out]"));
+            CHECK_EQ(Recall::branchOf("thing/lib.py@@side/work"), QString("side/work"));
+            CHECK(Recall::branchOf("thing/lib.py").isEmpty());
+            Recall::Answer a = r.where(QString::fromUtf8(elsewhere), "python");
+            CHECK(a.sure);
+            CHECK_EQ(a.file, QString("thing/lib.py@@side/work"));
+            CHECK(seenSaid(r, "elsewhere").contains("lib.py:8 [on the branch side/work, not checked out]"));
+            CHECK(seenSaid(r, "").contains("1 files") && seenSaid(r, "").contains("(1 of the files on git branches"));
+            // the file as it is checked out is not "somewhere else" for being on another branch as well
+            a = r.where(QString::fromUtf8(kept), "python", repo + "/lib.py");
+            CHECK(!a.sure);
+            CHECK_EQ(r.known("kept").lines, 1);         // counted where it is checked out only
+            CHECK(r.copies(top.filePath("work"), 3).isEmpty());
+            // nothing has changed: nothing is read again, and git is not asked
+            CHECK_EQ(r.refresh(), 0);
+            // the branch moves on: its file is read again
+            CHECK(git({"checkout", "-q", "side/work"}));
+            write("lib.py", kept + elsewhere + "\n\ndef newer(p, q):\n    return [p, q, p + q]\n");
+            QTest::qWait(20);
+            CHECK(git({"commit", "-q", "-a", "-m", "four"}) && git({"checkout", "-q", "main"}));
+            CHECK(r.refresh() > 0);
+            CHECK_EQ(r.known("newer").defined.size(), 1);
+            CHECK_EQ(r.refresh(), 0);
+            // checked out, the branch is the folder's own files
+            CHECK(git({"checkout", "-q", "side/work"}));
+            CHECK(r.refresh() > 0);
+            CHECK_EQ(r.known("newer").defined.value(0).file, QString("thing/lib.py"));
+            CHECK_EQ(r.known("newer").defined.size(), 1);
+        }
+    }
+
     const QString tryThese = qEnvironmentVariable("JOTTER_RECALL_TRY");
     if (!tryThese.isEmpty())
         tryRecall(tryThese.split(':', Qt::SkipEmptyParts));
@@ -5227,6 +5391,71 @@ static void test_ideas()
     CHECK_EQ(all.size(), 2);
     CHECK_EQ(all.value(0), QString::fromUtf8("2026-12-22 15:48 \u00b7 montysai \u00b7 A wall\n  Would like to: log it."));
     CHECK_EQ(all.value(1), QString::fromUtf8("2026-12-22 16:10 \u00b7 giglog \u00b7 No wish"));
+}
+
+// What Claude made that is not for the document: a bubble each in its window, saved or removed from there.
+static void test_made()
+{
+    QTemporaryDir tmp;
+    const QString made = tmp.path() + "/made";
+    QDir().mkpath(made);
+    QImage picture(320, 200, QImage::Format_RGB32);
+    picture.fill(QColor(0x25, 0x7d, 0xe0));
+    CHECK(picture.save(made + "/sky.jpg"));
+    QFile table(made + "/takes.csv");
+    CHECK(table.open(QIODevice::WriteOnly));
+    table.write("take,bpm\n1,120\n2,124\n");
+    table.close();
+
+    ClaudePanel panel;
+    panel.resize(460, 560);
+    CHECK(panel.made().isEmpty());
+    QWidget *bubbles = panel.findChild<QWidget *>("claudeMade");
+    CHECK(bubbles && bubbles->isHidden());
+    panel.showMade(QString());                  // (Claude was never asked from here: there is no folder)
+    panel.showMade(made);
+    CHECK_EQ(panel.made().size(), 2);
+    CHECK(!bubbles->isHidden());
+    panel.showMade(made);                       // shown again (the next answer): each has its one bubble still
+    CHECK_EQ(panel.made().size(), 2);
+    const QList<QFrame *> frames = panel.findChildren<QFrame *>("claudeBubble");
+    CHECK_EQ(frames.size(), 2);
+    int pictures = 0;
+    for (QFrame *frame : frames) {
+        const bool jpg = frame->property("file").toString().endsWith("sky.jpg");
+        QLabel *shown = frame->findChild<QLabel *>("claudeBubblePicture");
+        pictures += shown != nullptr;
+        CHECK_EQ(shown != nullptr, jpg);        // a picture as itself, small; a table by its name
+        if (shown)
+            CHECK_EQ(shown->pixmap(Qt::ReturnByValue).size(), QSize(120, 75));
+        const QString name = frame->findChild<QLabel *>("claudeBubbleName")->text();
+        CHECK(name.startsWith(jpg ? "sky.jpg\n320 \u00d7 200, " : "takes.csv\n"));
+        CHECK(frame->findChild<QPushButton *>("claudeBubbleSave") && frame->findChild<QPushButton *>("claudeBubbleRemove"));
+    }
+    CHECK_EQ(pictures, 1);
+    const QString shot = qEnvironmentVariable("JOTTER_PANEL_SHOT");     // (to look at it: a picture of the window)
+    if (!shot.isEmpty()) {
+        panel.note("> a jpg of the sky\n\nMade sky.jpg, a plain blue sky, and takes.csv with the two takes.");
+        panel.QWidget::show();
+        QCoreApplication::processEvents();
+        panel.grab().save(shot);
+    }
+    // saved: a copy where it is wanted, and the bubble and Claude's own copy go
+    CHECK(!panel.keep(tmp.path() + "/nothing.jpg", tmp.path() + "/x.jpg"));
+    CHECK(panel.keep(made + "/sky.jpg", tmp.path() + "/kept sky.jpg"));
+    CHECK(QImage(tmp.path() + "/kept sky.jpg").size() == QSize(320, 200));
+    CHECK(!QFile::exists(made + "/sky.jpg"));
+    CHECK(panel.made() == QStringList({made + "/takes.csv"}));
+    CHECK(panel.said().endsWith("Saved " + QDir::toNativeSeparators(tmp.path() + "/kept sky.jpg")));
+    // removed: by its button
+    QTest::mouseClick(panel.findChild<QFrame *>("claudeBubble")->findChild<QPushButton *>("claudeBubbleRemove"), Qt::LeftButton);
+    CHECK(panel.made().isEmpty());
+    CHECK(!QFile::exists(made + "/takes.csv"));
+    CHECK(bubbles->isHidden());
+    // a note for when it is done is only for while it works
+    panel.later("then the other one");
+    CHECK(panel.waiting().isEmpty());
+    CHECK(panel.findChild<QPushButton *>("claudeAfter")->isHidden());
 }
 
 static void test_claude()
@@ -6182,6 +6411,7 @@ int main(int argc, char **argv)
         {"recall", test_recall},
         {"claude", test_claude},
         {"ideas", test_ideas},
+        {"made", test_made},
         {"frozen", test_frozen},
         {"pip", test_pip},
         {"r", test_r},

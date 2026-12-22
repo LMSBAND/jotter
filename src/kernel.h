@@ -68,7 +68,10 @@ public:
     // which conversation it goes on with (resume="..."), the document it is
     // in (doc="..."), and a model (model="...").
     QString claudeMode;
-    QString claudeSession() const { return m_claudeSession; }   // the conversation the last claude cell was part of ("": it had none)
+    QString claudeSession() const { return m_claudeSession; }
+    // Where Claude, asked from its own window, makes a file that was asked for and is not for the document
+    // (a picture, a table): the window shows what is there, to be kept or removed. "": there is no such folder yet.
+    QString claudeMade() const;   // the conversation the last claude cell was part of ("": it had none)
     // Where a program that a cell runs reaches the page the cell is on: the
     // editor's own door (Editor::putCell), which every cell finds the name of
     // in JOTTER_PAGE. `jotter --put` gives it a cell to put in the document.

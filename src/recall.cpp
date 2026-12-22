@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -980,6 +982,110 @@ Recall::Unit featurise(const Found &r, const QString &comment)
     return u;
 }
 
+int linesOf(const Recall::Unit &u) { return qRound(std::expm1(u.f[0])); }
+
+// ---- what a function says of itself ------------------------------------------------
+QString tidy(QString s, int most)
+{
+    s = s.simplified();
+    return s.size() > most ? s.left(most - 1) + QChar(0x2026) : s;
+}
+
+// A line of comment, without what marks it as one ("": it says nothing, a rule or a banner's edge).
+QString commentText(QString l)
+{
+    static const QRegularExpression edges(R"(^[\s#/*;!<\-=~]+|[\s#/*\-=~]+$)");
+    l.remove(edges);
+    static const QRegularExpression letter(R"([A-Za-z])");
+    return l.contains(letter) ? l : QString();
+}
+
+// Its head as one line, to where its brackets close; the first line of what is
+// written about it (the string it begins with, or else the comment over it, or
+// else the comment it begins with); and its text as a number.
+// lines: the text it is in, where it is at r.line.
+void describe(const QStringList &lines, const Found &r, Lang which, const QString &comment, QString *head, QString *doc, quint64 *same)
+{
+    int after = qMin(1, r.body.size());
+    if (!r.name.isEmpty()) {
+        QString h;
+        int open = 0;
+        bool any = false;
+        for (after = 0; after < r.body.size() && after < 12;) {
+            const QString l = codeOf(r.body[after++], comment);
+            h += (h.isEmpty() ? "" : " ") + l.trimmed();
+            for (const QChar ch : l) {
+                open += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+                any = any || ch == '(';
+            }
+            if (!any || open <= 0)
+                break;
+        }
+        while (h.endsWith('{') || h.endsWith(':') || h.endsWith(' '))
+            h.chop(1);
+        if (head)
+            *head = tidy(h, 160);
+    }
+    if (doc) {
+        QString d;
+        auto isComment = [&](const QString &l) {
+            const QString t = l.trimmed();
+            return t.startsWith(comment) || (which == Cpp && (t.startsWith("/*") || t.startsWith('*')));
+        };
+        // the string it begins with
+        int first = after;
+        while (first < r.body.size() && blank(r.body[first]))
+            ++first;
+        static const QRegularExpression quotes(R"(^[rRbBuU]?("""|'''))");
+        if ((which == Py || which == Gd) && first < r.body.size() && !r.name.isEmpty()) {
+            QString t = r.body[first].trimmed();
+            const QRegularExpressionMatch m = quotes.match(t);
+            if (m.hasMatch()) {
+                t = t.mid(m.capturedLength());
+                for (int i = first + 1; t.trimmed().isEmpty() && i < r.body.size() && i < first + 3; ++i)
+                    t = r.body[i].trimmed();
+                const int end = t.indexOf(m.captured(1));
+                d = (end >= 0 ? t.left(end) : t).trimmed();
+            }
+        }
+        // the comment over it
+        if (d.isEmpty() && !r.name.isEmpty()) {
+            int top = r.line - 1;       // (from 0: the line over its head)
+            while (top > 0 && top - 1 < lines.size() && (lines[top - 1].trimmed().startsWith('@') || lines[top - 1].trimmed().startsWith("template")))
+                --top;
+            const int bottom = top;
+            while (top > 0 && top - 1 < lines.size() && isComment(lines[top - 1]))
+                --top;
+            for (int i = top; i < bottom && d.isEmpty(); ++i)
+                d = commentText(lines[i]);
+        }
+        // the comment it begins with
+        for (int i = first; d.isEmpty() && i < r.body.size() && i < first + 3 && isComment(r.body[i]); ++i)
+            d = commentText(r.body[i]);
+        *doc = tidy(d, 200);
+    }
+    if (same) {
+        QStringList body = r.body;
+        while (body.size() > 1 && (blank(body.last()) || (which != Py && !r.name.isEmpty() && body.last().trimmed().startsWith(comment))))
+            body.removeLast();
+        quint64 h = 1469598103934665603ULL;
+        int said = 0;
+        for (const QString &l : body) {
+            const QString t = l.trimmed();
+            if (t.isEmpty())
+                continue;
+            ++said;
+            for (const QChar ch : t) {
+                h ^= ch.unicode();
+                h *= 1099511628211ULL;
+            }
+            h ^= 10;
+            h *= 1099511628211ULL;
+        }
+        *same = said ? (h ? h : 1) : 0;
+    }
+}
+
 // ---- what the columns read of one line -----------------------------------------
 // A name as a number that is the same wherever and whenever it is worked out.
 quint64 nameHash(const QString &name)
@@ -1104,13 +1210,26 @@ bool languageWord(const QString &word)
 }
 
 // ---- a folder's files -------------------------------------------------------------
-void walk(const QDir &root, const QString &under, QStringList *files, int *seen)
+bool otherPeoples(const QString &dir)      // a folder that is not looked into
 {
     static const QSet<QString> skip = {"venv", "env", "flyenv", "node_modules", "__pycache__", "site-packages", "dist", "build",
                                        "builds", "thirdparty", "third_party", "vendor", "deps", "archive"};
+    return skip.contains(dir);
+}
+
+bool isRead(const QString &suffix)          // a file that is read, by its suffix (in small letters)
+{
     static const QSet<QString> read = {"py", "gd", "lua", "jsfx", "jsfx-inc", "md", "markdown",
                                        "cpp", "cc", "cxx", "c", "h", "hpp", "hh", "hxx", "sh", "bash", "r"};
+    return read.contains(suffix);
+}
+
+// repos: the folders among them that are git checkouts ("": the root itself).
+void walk(const QDir &root, const QString &under, QStringList *files, int *seen, QStringList *repos)
+{
     const QDir dir(under.isEmpty() ? root.path() : root.filePath(under));
+    if (QFileInfo::exists(dir.filePath(".git")))
+        repos->append(under);
     const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo &e : entries) {
         if (++*seen > 200000)
@@ -1119,10 +1238,10 @@ void walk(const QDir &root, const QString &under, QStringList *files, int *seen)
         if (name.startsWith('.'))
             continue;
         if (e.isDir()) {
-            if (!e.isSymLink() && !skip.contains(name))
-                walk(root, rel, files, seen);
+            if (!e.isSymLink() && !otherPeoples(name))
+                walk(root, rel, files, seen, repos);
         }
-        else if (read.contains(e.suffix().toLower()) && e.size() <= kLongest)
+        else if (isRead(e.suffix().toLower()) && e.size() <= kLongest)
             files->append(rel);
     }
 }
@@ -1165,8 +1284,11 @@ void readCode(const QStringList &lines, const QString &lang, bool whole, bool al
     const QVector<Found> raws = functions(lines, which, all ? &scopes : nullptr);
     const QString comment = commentOf(lang, which);
     const int had = into->units.size();
-    for (const Found &r : raws)
+    for (const Found &r : raws) {
         into->units.append(featurise(r, comment));
+        Recall::Unit &u = into->units.last();
+        describe(lines, r, which, comment, &u.head, &u.doc, &u.same);
+    }
     if (into->units.size() == had && whole) {
         Found r;
         r.body = lines;
@@ -1175,6 +1297,8 @@ void readCode(const QStringList &lines, const QString &lang, bool whole, bool al
         if (!r.body.isEmpty()) {
             r.depth = indentDepth(r.body, 0);
             into->units.append(featurise(r, comment));
+            Recall::Unit &u = into->units.last();
+            describe(lines, r, which, comment, nullptr, &u.doc, &u.same);
         }
     }
     for (int i = had; i < into->units.size(); ++i)
@@ -1186,6 +1310,7 @@ void readCode(const QStringList &lines, const QString &lang, bool whole, bool al
         scope.name = r.name;
         scope.line = r.line + first - 1;
         scope.lines = r.body.size();
+        describe(lines, r, which, comment, nullptr, &scope.doc, nullptr);
         into->scopes.append(scope);
     }
     lineReadings(lines, comment, first, &into->lines, &into->uses);
@@ -1262,8 +1387,14 @@ Recall::Recall(const QString &file)
 }
 
 namespace {
+bool inside(const QString &path, const QString &of)
+{
+    return path != of && path.startsWith(of.endsWith('/') ? of : of + "/");
+}
+
 const quint32 kMagic = 0x4a524543;      // "JREC"
-const quint32 kVersion = 3;         // 1 had functions and cells only, 2 not what the files were like: they are still read
+const quint32 kVersion = 4;         // 1 had functions and cells only, 2 not what the files were like: they are still read;
+                                    // 3 not what a function says of itself: its folders are read again, all of them
 }
 
 bool Recall::load()
@@ -1301,6 +1432,8 @@ bool Recall::load()
             u.file = file;
             for (float &v : u.f)
                 in >> v;
+            if (version >= 4)
+                in >> u.head >> u.doc >> u.same;
             if (u.file < 0 || u.file >= folder.files.size())
                 in.setStatus(QDataStream::ReadCorruptData);
             folder.units.append(u);
@@ -1316,6 +1449,8 @@ bool Recall::load()
                 sc.file = file;
                 sc.line = line;
                 sc.lines = count;
+                if (version >= 4)
+                    in >> sc.doc;
                 if (file < 0 || file >= files)
                     in.setStatus(QDataStream::ReadCorruptData);
                 folder.scopes.append(sc);
@@ -1358,10 +1493,17 @@ bool Recall::load()
                 folder.read.append(r);
             }
         }
+        if (version < 4)
+            folder.read.clear();        // (no file is as it was read: refresh() reads them all)
         folders.append(folder);
     }
     if (in.status() != QDataStream::Ok)
         return false;
+    // (learned before a folder inside a learned one was known to be: the one it is in has all of it)
+    const QVector<Folder> all = folders;
+    folders.erase(std::remove_if(folders.begin(), folders.end(), [&](const Folder &f) {
+                      return std::any_of(all.begin(), all.end(), [&](const Folder &o) { return inside(f.path, o.path); });
+                  }), folders.end());
     m_folders = folders;
     m_read = info.lastModified();
     return true;
@@ -1383,10 +1525,11 @@ bool Recall::save() const
             out << u.name << qint32(u.line) << qint32(u.file) << u.has;
             for (float v : u.f)
                 out << v;
+            out << u.head << u.doc << u.same;
         }
         out << quint32(folder.scopes.size());
         for (const Scope &sc : folder.scopes)
-            out << sc.name << qint32(sc.file) << qint32(sc.line) << qint32(sc.lines);
+            out << sc.name << qint32(sc.file) << qint32(sc.line) << qint32(sc.lines) << sc.doc;
         out << quint32(folder.lines.size());
         for (const Line &l : folder.lines)
             out << l.ink << l.names << l.line;
@@ -1410,6 +1553,189 @@ int Recall::places() const
     return n;
 }
 
+// ---- the branches of a git checkout that are not the one checked out ----------------
+// What is in a folder is what is checked out. What is only on another branch
+// (somebody else's work, one's own of last month) is code that was written
+// too, and is asked for from git: every file of every other branch that is
+// not, as it is there, in what is checked out. It is a file of the folder
+// under the name `its/path.py@@the/branch`, and is recognised as any other;
+// it cannot be opened, having no place on the disk.
+namespace {
+
+const QString kOn = QStringLiteral("@@");
+
+QByteArray git(const QString &repo, const QStringList &args, const QByteArray &in = QByteArray(), bool *ok = nullptr)
+{
+    if (ok)
+        *ok = false;
+    QProcess p;
+    p.setProgram(QStringLiteral("git"));
+    p.setArguments(QStringList{QStringLiteral("-C"), repo} + args);
+    p.setStandardErrorFile(QProcess::nullDevice());
+    p.start();
+    if (!p.waitForStarted(3000))
+        return QByteArray();
+    if (!in.isEmpty())
+        p.write(in);
+    p.closeWriteChannel();
+    if (!p.waitForFinished(120000)) {
+        p.kill();
+        p.waitForFinished(1000);
+        return QByteArray();
+    }
+    if (ok)
+        *ok = p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    return p.readAllStandardOutput();
+}
+
+// A number that is another one when the branches of a checkout may be: from
+// when the files git keeps them in were last written. (Asking git itself is
+// a program run for every checkout, every time the folders are looked through.)
+qint64 refsStamp(const QString &repo)
+{
+    QString dir = repo + "/.git";
+    if (QFileInfo(dir).isFile()) {          // a worktree, a submodule: the file says where it is
+        QFile f(dir);
+        if (!f.open(QIODevice::ReadOnly))
+            return 0;
+        const QString line = QString::fromUtf8(f.readLine()).trimmed();
+        if (!line.startsWith("gitdir:"))
+            return 0;
+        dir = QDir(repo).absoluteFilePath(line.mid(7).trimmed());
+    }
+    quint64 h = 1469598103934665603ULL;
+    QStringList of = {"HEAD", "FETCH_HEAD", "ORIG_HEAD", "packed-refs", "logs/HEAD", "refs/heads", "refs/remotes"};
+    for (const QFileInfo &remote : QDir(dir + "/refs/remotes").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+        of << "refs/remotes/" + remote.fileName();
+    for (const QString &name : of) {
+        const QFileInfo fi(dir + "/" + name);
+        h = (h ^ quint64(fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0)) * 1099511628211ULL;
+    }
+    return qint64(h >> 1) | 1;
+}
+
+struct Blob {
+    QString name;           // in the learned folder: path@@branch
+    QByteArray oid;
+    qint64 size = 0;
+};
+
+// The files of the other branches of the checkout at `repo` (`under`: where
+// it is in the learned folder) that are read, and are not in what is checked out.
+QVector<Blob> branchFiles(const QString &repo, const QString &under)
+{
+    QVector<Blob> out;
+    bool ok = false;
+    const QByteArray head = git(repo, {"rev-parse", "--verify", "-q", "HEAD"}, QByteArray(), &ok).trimmed();
+    if (!ok || head.isEmpty())
+        return out;
+    const QByteArray refs = git(repo, {"for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(refname:short)",
+                                       "refs/heads", "refs/remotes"}, QByteArray(), &ok);
+    if (!ok)
+        return out;
+    QVector<QPair<QByteArray, QString>> branches;       // the newest first; one name for each commit
+    QSet<QByteArray> commits = {head};
+    for (const QByteArray &line : refs.split('\n')) {
+        const int space = line.indexOf(' ');
+        if (space <= 0)
+            continue;
+        const QByteArray commit = line.left(space);
+        const QString name = QString::fromUtf8(line.mid(space + 1)).trimmed();
+        if (name.isEmpty() || name == "HEAD" || name.endsWith("/HEAD") || name.contains(kOn) || commits.contains(commit))
+            continue;
+        commits.insert(commit);
+        branches.append({commit, name});
+        if (branches.size() >= 24)
+            break;
+    }
+    if (branches.isEmpty())
+        return out;
+    QSet<QByteArray> have;          // what is checked out, and then what an earlier branch had
+    for (const QByteArray &entry : git(repo, {"ls-tree", "-r", "-z", "HEAD"}).split('\0')) {
+        const int tab = entry.indexOf('\t');
+        const QList<QByteArray> word = entry.left(qMax(tab, 0)).split(' ');
+        if (word.size() >= 3)
+            have.insert(word[2]);
+    }
+    for (const auto &branch : branches) {
+        for (const QByteArray &entry : git(repo, {"ls-tree", "-r", "-z", "-l", QString::fromLatin1(branch.first)}).split('\0')) {
+            const int tab = entry.indexOf('\t');
+            if (tab < 0)
+                continue;
+            const QList<QByteArray> word = entry.left(tab).simplified().split(' ');
+            if (word.size() < 4 || word[1] != "blob" || have.contains(word[2]))
+                continue;
+            const qint64 size = word[3].toLongLong();
+            const QString path = QString::fromUtf8(entry.mid(tab + 1));
+            if (size > kLongest || !isRead(QFileInfo(path).suffix().toLower()) || path.contains(kOn))
+                continue;
+            bool read = true;
+            const QStringList parts = path.split('/');
+            for (int i = 0; i < parts.size() && read; ++i)
+                read = !parts[i].startsWith('.') && (i == parts.size() - 1 || !otherPeoples(parts[i]));
+            if (!read)
+                continue;
+            have.insert(word[2]);
+            Blob b;
+            b.name = (under.isEmpty() ? path : under + "/" + path) + kOn + branch.second;
+            b.oid = word[2];
+            b.size = size;
+            out.append(b);
+        }
+    }
+    return out;
+}
+
+// What those files hold, by what git calls each.
+QHash<QByteArray, QByteArray> blobs(const QString &repo, const QVector<QByteArray> &oids)
+{
+    QHash<QByteArray, QByteArray> out;
+    for (int from = 0; from < oids.size(); from += 400) {
+        QByteArray ask;
+        for (const QByteArray &oid : oids.mid(from, 400))
+            ask += oid + '\n';
+        const QByteArray all = git(repo, {"cat-file", "--batch"}, ask);
+        for (int at = 0; at < all.size();) {
+            const int end = all.indexOf('\n', at);
+            if (end < 0)
+                break;
+            const QList<QByteArray> word = all.mid(at, end - at).split(' ');
+            at = end + 1;
+            if (word.size() < 3)
+                continue;       // (missing)
+            const int size = word[2].toInt();
+            if (word[1] == "blob")
+                out.insert(word[0], all.mid(at, size));
+            at += size + 1;
+        }
+    }
+    return out;
+}
+
+qint64 oidStamp(const QByteArray &oid) { return oid.left(15).toLongLong(nullptr, 16); }
+
+}  // namespace
+
+QString Recall::branchOf(const QString &file, QString *plain)
+{
+    const int at = file.lastIndexOf(kOn);
+    if (plain)
+        *plain = at < 0 ? file : file.left(at);
+    return at < 0 ? QString() : file.mid(at + kOn.size());
+}
+
+QString Recall::place(const QString &folder, const QString &file, int line)
+{
+    QString plain;
+    const QString branch = branchOf(file, &plain);
+    QString said = QDir::toNativeSeparators(folder + "/" + plain);
+    if (line > 0)
+        said += ":" + QString::number(line);
+    if (!branch.isEmpty())
+        said += QStringLiteral(" [on the branch %1, not checked out]").arg(branch);
+    return said;
+}
+
 // A folder read: all of it, or (was: how it was learned before) only the files
 // that are not as they were then, the rest taken from what was learned of
 // them. anew: how many files that was, those that are gone counted too.
@@ -1420,10 +1746,10 @@ bool Recall::build(const QString &path, const Folder *was, Folder *now, int *ane
     Folder folder;
     folder.path = root.absolutePath();
     folder.when = QDateTime::currentDateTime();
-    QStringList files;
+    QStringList files, repos;
     int seen = 0;
     if (root.exists())
-        walk(root, QString(), &files, &seen);
+        walk(root, QString(), &files, &seen, &repos);
     files.sort();
 
     // What was learned of each file before: where its part of everything begins.
@@ -1447,12 +1773,76 @@ bool Recall::build(const QString &path, const Folder *was, Folder *now, int *ane
             usesOf[u.file].append(u);
     }
     int changed = 0;
-    for (const QString &rel : files) {
-        const QFileInfo fi(root.filePath(rel));
+
+    // The files of the branches that are not checked out, after the folder's
+    // own. A checkout whose branches are as they were is not asked again.
+    struct Other { Read read; int repo; QByteArray oid; };
+    QVector<Other> others;
+    QVector<Read> stamps;
+    QHash<QString, QVector<int>> wasOf;         // what was learned of each checkout's branches: where in was->read
+    if (was && !repos.isEmpty()) {
+        for (int i = 0; i < was->read.size(); ++i) {
+            const QString &name = was->read[i].file;
+            if (!name.contains(kOn) || name.endsWith(kOn))
+                continue;
+            QString owner;
+            bool owned = false;
+            for (const QString &repo : repos) {
+                if ((repo.isEmpty() || name.startsWith(repo + "/")) && (!owned || repo.size() > owner.size())) {
+                    owner = repo;
+                    owned = true;
+                }
+            }
+            if (owned)
+                wasOf[owner].append(i);
+        }
+    }
+    QHash<QByteArray, QByteArray> texts;
+    for (int r = 0; r < repos.size(); ++r) {
+        const QString at = repos[r].isEmpty() ? root.absolutePath() : root.absoluteFilePath(repos[r]);
+        Read stamp;
+        stamp.file = repos[r] + kOn;
+        stamp.changed = refsStamp(at);
+        const int before = wasRead.value(stamp.file, -1);
+        if (before >= 0 && stamp.changed && was->read[before].changed == stamp.changed) {
+            for (int i : wasOf.value(repos[r]))
+                others.append({was->read[i], r, QByteArray()});
+            stamps.append(stamp);
+            continue;
+        }
+        const QVector<Blob> found = branchFiles(at, repos[r]);
+        changed += was != nullptr;
+        stamps.append(stamp);
+        QVector<QByteArray> ask;
+        for (const Blob &b : found) {
+            Read read;
+            read.file = b.name;
+            read.changed = oidStamp(b.oid);
+            read.size = b.size;
+            others.append({read, r, b.oid});
+            const int had = wasRead.value(b.name, -1);
+            if (had < 0 || was->read[had].changed != read.changed || was->read[had].size != read.size)
+                ask.append(b.oid);
+        }
+        if (!ask.isEmpty()) {
+            const QHash<QByteArray, QByteArray> got = blobs(at, ask);
+            for (auto it = got.constBegin(); it != got.constEnd(); ++it)
+                texts.insert(it.key(), it.value());
+        }
+    }
+
+    for (int n = 0; n < files.size() + others.size(); ++n) {
+        const Other *other = n < files.size() ? nullptr : &others[n - files.size()];
+        const QString rel = other ? other->read.file : files[n];
         Read read;
-        read.file = rel;
-        read.changed = fi.lastModified().toMSecsSinceEpoch();
-        read.size = fi.size();
+        if (other)
+            read = other->read;
+        else {
+            const QFileInfo fi(root.filePath(rel));
+            read.file = rel;
+            read.changed = fi.lastModified().toMSecsSinceEpoch();
+            read.size = fi.size();
+        }
         folder.read.append(read);
         const int before = wasRead.value(rel, -1);
         const int file = folder.files.size();
@@ -1478,13 +1868,23 @@ bool Recall::build(const QString &path, const Folder *was, Folder *now, int *ane
             continue;
         }
         ++changed;
-        QFile f(root.filePath(rel));
-        if (!f.open(QIODevice::ReadOnly))
-            continue;
-        const QString text = QString::fromUtf8(f.readAll());
-        Reading r = readFile(text, QFileInfo(rel).suffix().toLower());
+        QString text, plain = rel;
+        if (other) {
+            if (!texts.contains(other->oid))
+                continue;
+            text = QString::fromUtf8(texts.value(other->oid));
+            branchOf(rel, &plain);
+        } else {
+            QFile f(root.filePath(rel));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            text = QString::fromUtf8(f.readAll());
+        }
+        Reading r = readFile(text, QFileInfo(plain).suffix().toLower());
         if (r.units.isEmpty() && r.lines.isEmpty())
             continue;
+        if (other)
+            r.uses.clear();     // how much a name is used is counted in what is checked out: another branch has the same lines again
         for (Unit &u : r.units) {
             u.file = file;
             folder.units.append(u);
@@ -1505,11 +1905,14 @@ bool Recall::build(const QString &path, const Folder *was, Folder *now, int *ane
         folder.files.append(rel);
     }
     folder.starts.append(folder.lines.size());
+    folder.read += stamps;
     std::sort(folder.uses.begin(), folder.uses.end(), [](const Use &a, const Use &b) { return a.name != b.name ? a.name < b.name : a.file < b.file; });
     if (was) {
         QSet<QString> there(files.begin(), files.end());
+        for (const Other &o : others)
+            there.insert(o.read.file);
         for (const Read &r : was->read)
-            changed += !there.contains(r.file);
+            changed += !r.file.endsWith(kOn) && !there.contains(r.file);
     }
     if (anew)
         *anew = changed;
@@ -1528,7 +1931,17 @@ bool Recall::learn(const QString &path, QString *said)
         return false;
     }
     load();     // another window may have learned something since
-    m_folders.erase(std::remove_if(m_folders.begin(), m_folders.end(), [&](const Folder &f) { return f.path == folder.path; }),
+    // A folder inside a learned one is learned already, and one that has learned
+    // ones inside it is learned in their place: nothing is there twice.
+    for (const Folder &f : m_folders) {
+        if (!inside(folder.path, f.path))
+            continue;
+        if (said)
+            *said = QObject::tr("%1 is in %2, which is learned: that was learned again.").arg(name, QDir::toNativeSeparators(f.path));
+        return learn(f.path);
+    }
+    m_folders.erase(std::remove_if(m_folders.begin(), m_folders.end(),
+                                   [&](const Folder &f) { return f.path == folder.path || inside(f.path, folder.path); }),
                     m_folders.end());
     m_folders.append(folder);
     const bool kept = save();
@@ -1571,6 +1984,23 @@ void Recall::forget(const QString &path)
 }
 
 // ---- recognising ---------------------------------------------------------------------
+
+namespace {
+// The files of a folder that are the file `path`: itself, and what it is on the branches not checked out.
+QSet<int> ownFiles(const Recall::Folder &folder, const QString &path)
+{
+    QSet<int> own;
+    if (path.isEmpty() || !path.startsWith(folder.path + "/"))
+        return own;
+    const QString rel = path.mid(folder.path.size() + 1);
+    for (int i = 0; i < folder.files.size(); ++i) {
+        const QString &file = folder.files[i];
+        if (file.startsWith(rel) && (file.size() == rel.size() || file.midRef(rel.size()).startsWith(kOn)))
+            own.insert(i);
+    }
+    return own;
+}
+}  // namespace
 
 Recall::Answer Recall::where(const QString &code, const QString &lang, const QString &notFile) const
 {
@@ -1620,12 +2050,10 @@ Recall::Answer Recall::asWhole(const QString &code, const QString &lang, const Q
     const QString not_ = notFile.isEmpty() ? QString() : QFileInfo(notFile).absoluteFilePath();
     for (int fi = 0; fi < m_folders.size(); ++fi) {
         const Folder &folder = m_folders[fi];
-        int skip = -1;
-        if (!not_.isEmpty() && not_.startsWith(folder.path + "/"))
-            skip = folder.files.indexOf(not_.mid(folder.path.size() + 1));
+        const QSet<int> skip = ownFiles(folder, not_);
         const QVector<Unit> &units = folder.units;
         for (int s = 0; s < units.size(); ++s) {
-            if (units[s].file == skip || (bare && !units[s].name.isEmpty()))
+            if (skip.contains(units[s].file) || (bare && !units[s].name.isEmpty()))
                 continue;
             Place place{fi, s, {}, 0};
             for (int c = 0; c < Columns; ++c) {
@@ -1778,12 +2206,10 @@ Recall::Answer Recall::asLines(const QString &code, const QString &lang, const Q
     const QString not_ = notFile.isEmpty() ? QString() : QFileInfo(notFile).absoluteFilePath();
     for (int fi = 0; fi < m_folders.size(); ++fi) {
         const Folder &folder = m_folders[fi];
-        int skip = -1;
-        if (!not_.isEmpty() && not_.startsWith(folder.path + "/"))
-            skip = folder.files.indexOf(not_.mid(folder.path.size() + 1));
+        const QSet<int> skip = ownFiles(folder, not_);
         const Line *L = folder.lines.constData();
         for (int file = 0; file + 1 < folder.starts.size(); ++file) {
-            if (file == skip)
+            if (skip.contains(file))
                 continue;
             const int end = folder.starts[file + 1];
             for (int s = folder.starts[file]; s + n - slack <= end; ++s) {
@@ -1955,6 +2381,8 @@ QVector<Recall::Copies> Recall::copies(const QString &path, int fewest) const
     struct Run { quint64 key; int at; };
     QVector<Run> runs;
     for (int file = 0; file + 1 < folder->starts.size(); ++file) {
+        if (folder->files.value(file).contains(kOn))
+            continue;       // (another branch has most of the checked-out one again: that is not the same thing twice)
         const int end = folder->starts[file + 1];
         for (int i = folder->starts[file]; i + W <= end; ++i) {
             quint64 h = 1469598103934665603ULL;
@@ -2084,11 +2512,11 @@ Recall::Known Recall::known(const QString &name) const
     for (const Folder &folder : m_folders) {
         for (const Unit &u : folder.units) {
             if (!u.name.isEmpty() && named(u.name))
-                k.defined.append({folder.path, folder.files.value(u.file), u.name, u.line, false});
+                k.defined.append({folder.path, folder.files.value(u.file), u.name, u.line, false, u.head, u.doc, u.same, linesOf(u)});
         }
         for (const Scope &sc : folder.scopes) {
             if (sc.name == name)
-                k.defined.append({folder.path, folder.files.value(sc.file), sc.name, sc.line, true});
+                k.defined.append({folder.path, folder.files.value(sc.file), sc.name, sc.line, true, QString(), sc.doc, 0, sc.lines});
         }
         auto it = std::lower_bound(folder.uses.begin(), folder.uses.end(), h, [](const Use &u, quint64 v) { return u.name < v; });
         for (; it != folder.uses.end() && it->name == h; ++it) {
@@ -2099,6 +2527,232 @@ Recall::Known Recall::known(const QString &name) const
     }
     std::stable_sort(k.most.begin(), k.most.end(), [](const QPair<QString, int> &a, const QPair<QString, int> &b) { return a.second > b.second; });
     return k;
+}
+
+int Recall::used(const QString &name) const
+{
+    const QString last = name.section(QRegularExpression("::|\\."), -1);
+    const quint64 h = nameHash(last);
+    int lines = 0;
+    for (const Folder &folder : m_folders) {
+        auto it = std::lower_bound(folder.uses.begin(), folder.uses.end(), h, [](const Use &u, quint64 v) { return u.name < v; });
+        for (; it != folder.uses.end() && it->name == h; ++it)
+            lines += int(it->lines);
+    }
+    return lines;
+}
+
+// ---- looked up, as in a reference ----------------------------------------------------
+
+namespace {
+
+// The words in a name or a sentence, small, each cut back to its stem (walls: wall, writing: writ).
+QStringList wordsIn(const QString &text)
+{
+    static const QRegularExpression hump("([a-z0-9])([A-Z])");
+    static const QRegularExpression apart("[^A-Za-z0-9]+");
+    static const QStringList ends = {"ing", "ers", "er", "ed", "es", "s"};
+    QStringList out;
+    for (QString w : QString(text).replace(hump, "\\1 \\2").split(apart, Qt::SkipEmptyParts)) {
+        w = w.toLower();
+        for (const QString &end : ends) {
+            if (w.endsWith(end) && w.size() - end.size() >= 3) {
+                w.chop(end.size());
+                break;
+            }
+        }
+        if (w.size() > 3 && w.endsWith('e'))
+            w.chop(1);
+        if (w.size() > 1 && !out.contains(w))
+            out.append(w);
+    }
+    return out;
+}
+
+bool fits(const QStringList &have, const QString &word)
+{
+    for (const QString &h : have) {
+        if (h == word || (h.size() >= 4 && word.size() >= 4 && (h.startsWith(word) || word.startsWith(h))))
+            return true;
+    }
+    return false;
+}
+
+// Where a folder's units of one file begin.
+int unitsFrom(const Recall::Folder &folder, int file)
+{
+    return int(std::lower_bound(folder.units.begin(), folder.units.end(), file,
+                                [](const Recall::Unit &u, int f) { return u.file < f; }) - folder.units.begin());
+}
+
+}  // namespace
+
+QVector<Recall::Entry> Recall::find(const QString &words, const QString &under, int most, bool names) const
+{
+    static const QSet<QString> little = {"the", "to", "of", "that", "for", "in", "and", "with", "do", "have", "what", "any", "anyth",
+                                         "an", "is", "it", "on", "from", "into", "which", "some", "someth", "function", "code", "my", "without",
+                                         "us", "use", "one", "how", "where", "there"};
+    QStringList asked;
+    for (const QString &w : wordsIn(words)) {
+        if (!little.contains(w))
+            asked.append(w);
+    }
+    QVector<Entry> out;
+    if (asked.isEmpty())
+        return out;
+    const QString whole = words.trimmed().toLower();
+    const QString in = under.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(under).absoluteFilePath());
+    struct Scored { Entry e; float score; int fit; bool branch; };
+    QVector<Scored> all;
+    QHash<quint64, int> sameAs;
+    // A word that few things have says more than one that many have: how many have each is counted first.
+    QVector<int> have(asked.size(), 0);
+    int things = 0;
+    QVector<float> worth(asked.size(), 1);
+    bool counting = true;
+    auto consider = [&](const Folder &folder, int file, const Known::At &at) {
+        QString plain;
+        const bool branch = !branchOf(folder.files.value(file), &plain).isEmpty();
+        const QString path = folder.path + "/" + plain;
+        if (!in.isEmpty() && path != in && !path.startsWith(in + "/"))
+            return;
+        const QString small = at.name.toLower();
+        // by its name only: the name has what was asked in it, as it was typed (wallvotes: wall_votes)
+        if (names && !asked.isEmpty() && !QString(small).remove('_').contains(QString(whole).remove('_').remove(' ')))
+            return;
+        const QStringList name = wordsIn(at.name), doc = names ? QStringList() : wordsIn(at.doc),
+                          place = names ? QStringList() : wordsIn(plain), head = names ? QStringList() : wordsIn(at.head);
+        float score = small == whole || small.endsWith("." + whole) || small.endsWith("::" + whole) ? 6 : 0;
+        int fit = 0;
+        for (int i = 0; i < asked.size(); ++i) {
+            const QString &w = asked[i];
+            const float s = fits(name, w) ? 4 : w.size() >= 3 && small.contains(w) ? 2.5f : fits(doc, w) ? 2 : fits(place, w) ? 1.5f
+                            : fits(head, w) ? 1 : 0;
+            score += s * worth[i];
+            fit += s > 0;
+            have[i] += counting && s > 0;
+        }
+        things += counting;
+        if (counting || (!names && fit < 1))
+            return;
+        score -= 0.02f * qMax(0, name.size() - asked.size());      // (of two that fit, the one with less else in its name)
+        const QString where = Recall::place(folder.path, folder.files.value(file), at.line);
+        if (at.same) {
+            const auto it = sameAs.constFind(at.same);
+            if (it != sameAs.constEnd()) {
+                Scored &first = all[it.value()];
+                first.e.also.append(where);
+                first.score = qMax(first.score, score);
+                first.fit = qMax(first.fit, fit);
+                return;
+            }
+            sameAs.insert(at.same, all.size());
+        }
+        Entry e;
+        e.at = at;
+        all.append({e, score, fit, branch});
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        counting = pass == 0;
+        if (!counting) {
+            for (int i = 0; i < asked.size(); ++i)
+                worth[i] = have[i] ? std::log(1 + float(things) / have[i]) : 0;
+        }
+        for (const Folder &folder : m_folders) {
+            for (const Unit &u : folder.units) {
+                if (!u.name.isEmpty())
+                    consider(folder, u.file, {folder.path, folder.files.value(u.file), u.name, u.line, false, u.head, u.doc, u.same, linesOf(u)});
+            }
+            for (const Scope &sc : folder.scopes)
+                consider(folder, sc.file, {folder.path, folder.files.value(sc.file), sc.name, sc.line, true, QString(), sc.doc, 0, sc.lines});
+        }
+    }
+    // the one that fits best first; of those that fit as well, what is checked out, then what is used more
+    std::stable_sort(all.begin(), all.end(), [](const Scored &a, const Scored &b) { return a.score > b.score; });
+    all.resize(qMin(all.size(), most * 6));
+    for (Scored &sc : all)
+        sc.e.used = used(sc.e.at.name);
+    std::stable_sort(all.begin(), all.end(), [](const Scored &a, const Scored &b) {
+        const int sa = qRound(a.score), sb = qRound(b.score);
+        return sa != sb ? sa > sb : a.branch != b.branch ? a.branch < b.branch : a.e.used > b.e.used;
+    });
+    for (const Scored &sc : all.mid(0, most))
+        out.append(sc.e);
+    return out;
+}
+
+QVector<Recall::Caller> Recall::callers(const QString &name, int most) const
+{
+    QVector<Caller> out;
+    if (name.size() < 3)
+        return out;
+    const QRegularExpression word("\\b" + QRegularExpression::escape(name) + "\\b");
+    const quint64 h = nameHash(name);
+    for (const Folder &folder : m_folders) {
+        auto it = std::lower_bound(folder.uses.begin(), folder.uses.end(), h, [](const Use &u, quint64 v) { return u.name < v; });
+        int files = 0;
+        for (; it != folder.uses.end() && it->name == h && files < 200; ++it, ++files) {
+            const QString rel = folder.files.value(it->file);
+            QFile f(folder.path + "/" + rel);
+            if (rel.contains(kOn) || QFileInfo(f).size() > kLongest || !f.open(QIODevice::ReadOnly))
+                continue;
+            const QStringList lines = linesOfText(QString::fromUtf8(f.readAll()));
+            const int from = unitsFrom(folder, it->file);
+            QHash<int, int> at;         // which unit (-1: none): where it is in out
+            for (int l = 0; l < lines.size(); ++l) {
+                if (!lines[l].contains(name) || !lines[l].contains(word))
+                    continue;
+                int unit = -1;
+                for (int i = from; i < folder.units.size() && folder.units[i].file == it->file && folder.units[i].line <= l + 1; ++i) {
+                    if (!folder.units[i].name.isEmpty() && l + 1 < folder.units[i].line + qMax(1, linesOf(folder.units[i])))
+                        unit = i;
+                }
+                if (unit >= 0 && folder.units[unit].line == l + 1 && folder.units[unit].name.section(QRegularExpression("::|\\."), -1) == name)
+                    continue;           // where it is made, not where it is called
+                if (!at.contains(unit)) {
+                    at.insert(unit, out.size());
+                    out.append({folder.path, rel, unit < 0 ? QString() : folder.units[unit].name, unit < 0 ? l + 1 : folder.units[unit].line, 0});
+                }
+                ++out[at.value(unit)].times;
+            }
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Caller &a, const Caller &b) {
+        return a.name.isEmpty() != b.name.isEmpty() ? b.name.isEmpty() : a.times > b.times;
+    });
+    return out.mid(0, most);
+}
+
+QStringList Recall::calls(const Known::At &at) const
+{
+    QStringList out;
+    QFile f(at.folder + "/" + at.file);
+    if (at.scope || at.file.contains(kOn) || QFileInfo(f).size() > kLongest || !f.open(QIODevice::ReadOnly))
+        return out;
+    const QStringList lines = linesOfText(QString::fromUtf8(f.readAll())).mid(at.line - 1, qMax(1, at.lines));
+    const QString own = at.name.section(QRegularExpression("::|\\."), -1);
+    QSet<QString> made, here;       // (x.append(): somebody's `append` only if this file has one)
+    for (const Folder &folder : m_folders) {
+        for (const Unit &u : folder.units) {
+            if (u.name.isEmpty())
+                continue;
+            const QString last = u.name.section(QRegularExpression("::|\\."), -1);
+            made.insert(last);
+            if (folder.path == at.folder && folder.files.value(u.file) == at.file)
+                here.insert(last);
+        }
+    }
+    static const QRegularExpression call("(\\.|->)?\\b([A-Za-z_]\\w*)\\s*\\(");
+    for (int i = 0; i < lines.size(); ++i) {
+        for (auto it = call.globalMatch(lines[i]); it.hasNext();) {
+            const QRegularExpressionMatch m = it.next();
+            const QString name = m.captured(2);
+            if (name != own && name.size() >= 3 && (m.captured(1).isEmpty() ? made : here).contains(name) && !languageWord(name)
+                && !out.contains(name))
+                out.append(name);
+        }
+    }
+    return out.mid(0, 16);
 }
 
 // ---- cells that are a function from a learned folder --------------------------------
@@ -2153,7 +2807,6 @@ QString stampOf(const QString &code)
     return QString::fromLatin1(QCryptographicHash::hash(lines.join('\n').toUtf8(), QCryptographicHash::Md5).toHex().left(8));
 }
 
-int linesOf(const Recall::Unit &u) { return qRound(std::expm1(u.f[0])); }
 
 // The text of a function (and the count - 1 after it) as its file has it now,
 // flush left. Where the file has several of that name (C++ has), the one that
@@ -2366,7 +3019,11 @@ namespace {
 
 QString placeSaid(const Recall::Answer &a)
 {
-    QString said = QDir::toNativeSeparators(a.folder + "/" + a.file) + ":" + QString::number(a.line);
+    QString plain;
+    const QString branch = Recall::branchOf(a.file, &plain);
+    QString said = QDir::toNativeSeparators(a.folder + "/" + plain) + ":" + QString::number(a.line);
+    if (!branch.isEmpty())
+        said += QStringLiteral(" [on the branch %1, not checked out]").arg(branch);
     if (a.part) {
         if (a.to > a.line)
             said += QStringLiteral(" to line %1").arg(a.to);
@@ -2380,20 +3037,195 @@ QString placeSaid(const Recall::Answer &a)
     return said;
 }
 
+// A function or a class as a reference gives it: what it is and where, then what it says of itself.
+QStringList entrySaid(const Recall::Known::At &at, const QStringList &also, int used, const QString &indent)
+{
+    QStringList out;
+    out << indent + QStringLiteral("%1 %2: %3").arg(at.scope ? QStringLiteral("class") : QStringLiteral("function"), at.name,
+                                                    Recall::place(at.folder, at.file, at.line));
+    if (!at.head.isEmpty())
+        out << indent + "    " + at.head;
+    if (!at.doc.isEmpty())
+        out << indent + "    " + at.doc;
+    QStringList more;
+    if (at.lines > 0)
+        more << QStringLiteral("%1 %2").arg(at.lines).arg(at.lines == 1 ? "line" : "lines");
+    if (used > 0)
+        more << QStringLiteral("its name is on %1 %2").arg(used).arg(used == 1 ? "line" : "lines");
+    if (!more.isEmpty() && used >= 0)
+        out << indent + "    (" + more.join(", ") + ")";
+    if (!also.isEmpty())
+        out << indent + QStringLiteral("    the same text at: ") + also.mid(0, 4).join(", ")
+                   + (also.size() > 4 ? QStringLiteral(" and %1 more").arg(also.size() - 4) : QString());
+    return out;
+}
+
+// What is in a folder, or a file, of a learned folder.
+QString contentsSaid(const Recall &recall, const QString &asked)
+{
+    const QString path = QDir::cleanPath(QFileInfo(asked).absoluteFilePath());
+    for (const Recall::Folder &folder : recall.folders()) {
+        if (path != folder.path && !path.startsWith(folder.path + "/") && !folder.path.startsWith(path + "/"))
+            continue;
+        struct File { int file, units = 0, scopes = 0, lines = 0; };
+        QVector<File> files;
+        QHash<int, int> at;
+        int onBranches = 0, units = 0, scopes = 0, lines = 0;
+        for (int i = 0; i < folder.files.size(); ++i) {
+            const QString full = folder.path + "/" + folder.files[i];
+            if (full != path && !full.startsWith(path + "/") && !(full.startsWith(path + kOn)))
+                continue;
+            if (folder.files[i].contains(kOn)) {
+                ++onBranches;
+                continue;
+            }
+            File f;
+            f.file = i;
+            f.lines = folder.starts.value(i + 1) - folder.starts.value(i);
+            lines += f.lines;
+            at.insert(i, files.size());
+            files.append(f);
+        }
+        for (const Recall::Unit &u : folder.units) {
+            if (at.contains(u.file) && !u.name.isEmpty()) {
+                ++files[at.value(u.file)].units;
+                ++units;
+            }
+        }
+        for (const Recall::Scope &sc : folder.scopes) {
+            if (at.contains(sc.file)) {
+                ++files[at.value(sc.file)].scopes;
+                ++scopes;
+            }
+        }
+        if (files.isEmpty())
+            continue;
+        QStringList out;
+        out << QStringLiteral("%1: %2 %3, %4 functions, %5 classes, %6 lines of code").arg(QDir::toNativeSeparators(path))
+                       .arg(files.size()).arg(files.size() == 1 ? "file" : "files").arg(units).arg(scopes).arg(lines)
+                   + (onBranches ? QStringLiteral(" (and %1 files as they are on git branches that are not checked out)").arg(onBranches) : QString());
+        const QString base = QFileInfo(path).isDir() ? path + "/" : QFileInfo(path).absolutePath() + "/";
+        auto shown = [&](int file) { return QDir::toNativeSeparators((folder.path + "/" + folder.files[file]).mid(base.size())); };
+        // the names of a file, the most used first
+        auto namesOf = [&](int file, int most) {
+            QVector<QPair<int, QString>> names;
+            for (const Recall::Scope &sc : folder.scopes) {
+                if (sc.file == file)
+                    names.append({std::numeric_limits<int>::max(), sc.name});
+            }
+            for (int i = unitsFrom(folder, file); i < folder.units.size() && folder.units[i].file == file; ++i) {
+                if (!folder.units[i].name.isEmpty())
+                    names.append({recall.used(folder.units[i].name), folder.units[i].name});
+            }
+            std::stable_sort(names.begin(), names.end(), [](const QPair<int, QString> &a, const QPair<int, QString> &b) { return a.first > b.first; });
+            QStringList said;
+            for (const QPair<int, QString> &n : names.mid(0, most))
+                said << n.second;
+            if (names.size() > most)
+                said << QStringLiteral("and %1 more").arg(names.size() - most);
+            return said.join(", ");
+        };
+        if (units + scopes <= 60) {
+            // all of it: each file, its classes and functions as they come
+            for (const File &f : files) {
+                out << QString() << QStringLiteral("%1 (%2 lines of code)").arg(shown(f.file)).arg(f.lines);
+                QVector<QPair<int, QStringList>> things;
+                for (const Recall::Scope &sc : folder.scopes) {
+                    if (sc.file == f.file)
+                        things.append({sc.line, {QStringLiteral("  %1: class %2").arg(sc.line).arg(sc.name)
+                                                 + (sc.doc.isEmpty() ? QString() : QStringLiteral(" — ") + sc.doc)}});
+                }
+                for (int i = unitsFrom(folder, f.file); i < folder.units.size() && folder.units[i].file == f.file; ++i) {
+                    const Recall::Unit &u = folder.units[i];
+                    if (u.name.isEmpty())
+                        continue;
+                    QStringList said;
+                    said << QStringLiteral("  %1: %2").arg(u.line).arg(u.head.isEmpty() ? u.name : u.head);
+                    if (!u.doc.isEmpty())
+                        said << QStringLiteral("        ") + u.doc;
+                    things.append({u.line, said});
+                }
+                std::stable_sort(things.begin(), things.end(), [](const QPair<int, QStringList> &a, const QPair<int, QStringList> &b) { return a.first < b.first; });
+                for (const QPair<int, QStringList> &t : things)
+                    out += t.second;
+            }
+        } else if (files.size() <= 60) {
+            // a line for each file: what is in it, the most used first
+            for (const File &f : files)
+                out << QStringLiteral("%1 (%2 lines): %3").arg(shown(f.file)).arg(f.lines).arg(namesOf(f.file, 8));
+            out << QString() << QStringLiteral("(A file of these, for each function's head and what is written about it: jotter --seen --in FILE)");
+        } else {
+            // a line for each folder in it, then for each file that is in it directly
+            struct Part { int files = 0, units = 0, lines = 0; QVector<QPair<int, int>> biggest; };
+            QMap<QString, Part> parts;
+            QVector<File> direct;
+            for (const File &f : files) {
+                const QString rel = shown(f.file);
+                const int slash = rel.indexOf(QDir::separator());
+                if (slash < 0) {
+                    direct.append(f);
+                    continue;
+                }
+                Part &part = parts[rel.left(slash)];
+                ++part.files;
+                part.units += f.units + f.scopes;
+                part.lines += f.lines;
+                part.biggest.append({f.lines, f.file});
+            }
+            for (auto it = parts.begin(); it != parts.end(); ++it) {
+                std::stable_sort(it->biggest.begin(), it->biggest.end(), [](const QPair<int, int> &a, const QPair<int, int> &b) { return a.first > b.first; });
+                QStringList big;
+                for (const QPair<int, int> &b : it->biggest.mid(0, 5))
+                    big << QFileInfo(folder.files[b.second]).fileName();
+                out << QStringLiteral("%1/ (%2 %3, %4 functions and classes, %5 lines): %6%7").arg(it.key()).arg(it->files)
+                               .arg(it->files == 1 ? "file" : "files").arg(it->units).arg(it->lines).arg(big.join(", "))
+                               .arg(it->biggest.size() > 5 ? QStringLiteral(", and %1 more").arg(it->biggest.size() - 5) : QString());
+            }
+            for (const File &f : direct)
+                out << QStringLiteral("%1 (%2 lines): %3").arg(shown(f.file)).arg(f.lines).arg(namesOf(f.file, 8));
+            out << QString() << QStringLiteral("(A folder of these, for its files: jotter --seen FOLDER)");
+        }
+        return out.join('\n') + "\n";
+    }
+    return QStringLiteral("%1 is not in a folder Jotter has learned, or has no code in it.\n").arg(asked);
+}
+
+// What fits some words.
+QString foundSaid(const Recall &recall, const QString &words, const QString &under)
+{
+    const QVector<Recall::Entry> found = recall.find(words, under, 12);
+    if (found.isEmpty())
+        return QStringLiteral("Nothing in the learned folders fits \"%1\"%2.\n").arg(words, under.isEmpty() ? QString() : " in " + under);
+    QStringList out;
+    out << QStringLiteral("What fits \"%1\"%2, the likeliest first:").arg(words, under.isEmpty() ? QString() : " in " + under);
+    for (const Recall::Entry &e : found)
+        out += entrySaid(e.at, e.also, e.used, QStringLiteral("  "));
+    return out.join('\n') + "\n";
+}
+
 const char *const kSeenMeans = "(Seen before: the same code by its shape and punctuation. Its names may have been changed.)";
 
 }  // namespace
 
-QString seenSaid(const Recall &recall, const QString &what, const QString &text, const QString &lang)
+QString seenSaid(const Recall &recall, const QString &what, const QString &text, const QString &lang, const QString &under)
 {
     QStringList out;
     if (recall.folders().isEmpty())
         return QStringLiteral("Jotter has not learned any folder yet (Cell > Seen Before > Learn a Folder).\n");
+    if (what.isEmpty() && !under.isEmpty())
+        return contentsSaid(recall, under);
+    if (what != "-" && QFileInfo(what).isDir())
+        return contentsSaid(recall, what);
     if (what.isEmpty()) {
         out << QStringLiteral("The folders Jotter has learned:");
-        for (const Recall::Folder &f : recall.folders())
+        for (const Recall::Folder &f : recall.folders()) {
+            int others = 0;
+            for (const QString &file : f.files)
+                others += file.contains(kOn);
             out << QStringLiteral("  %1: %2 files, %3 functions and cells, %4 lines of code")
-                       .arg(QDir::toNativeSeparators(f.path)).arg(f.files.size()).arg(f.units.size()).arg(f.lines.size());
+                           .arg(QDir::toNativeSeparators(f.path)).arg(f.files.size() - others).arg(f.units.size()).arg(f.lines.size())
+                       + (others ? QStringLiteral(" (%1 of the files on git branches that are not checked out)").arg(others) : QString());
+        }
         return out.join('\n') + "\n";
     }
     if (what == "-") {
@@ -2417,17 +3249,45 @@ QString seenSaid(const Recall &recall, const QString &what, const QString &text,
     }
     if (!QFileInfo(path).isFile()) {
         static const QRegularExpression name(QStringLiteral(R"(^[A-Za-z_]\w*$)"));
+        static const QRegularExpression words(QStringLiteral(R"(^[\w .,'?-]*\s[\w .,'?-]*$)"));
+        if (words.match(what.trimmed()).hasMatch())
+            return foundSaid(recall, what.trimmed(), under);        // several words: what they fit
         if (!name.match(what).hasMatch())
             return QStringLiteral("There is no file %1.\n").arg(what);
         const Recall::Known k = recall.known(what);
-        if (k.defined.isEmpty() && (!k.lines || k.keyword))
+        // nothing of just that name: what has it in its name
+        QVector<Recall::Entry> like;
+        if (!k.keyword) {
+            for (const Recall::Entry &e : recall.find(what, under, k.defined.isEmpty() ? 12 : 20, true)) {
+                if (e.at.name.section(QRegularExpression("::|\\."), -1) != what && like.size() < (k.defined.isEmpty() ? 12 : 6))
+                    like.append(e);
+            }
+        }
+        if (k.defined.isEmpty() && (!k.lines || k.keyword) && like.isEmpty())
             return (k.keyword ? QStringLiteral("%1 is a word of a language, not a name somebody gave.\n")
                               : QStringLiteral("Nothing in the learned folders is called %1 or uses that name.\n")).arg(what);
-        for (const Recall::Known::At &at : k.defined.mid(0, 20))
-            out << QStringLiteral("%1 %2: %3:%4").arg(at.scope ? QStringLiteral("class") : QStringLiteral("function"), at.name,
-                                                      QDir::toNativeSeparators(at.folder + "/" + at.file)).arg(at.line);
-        if (k.defined.size() > 20)
-            out << QStringLiteral("and %1 more of that name").arg(k.defined.size() - 20);
+        // one that is in several places the same is said once
+        QVector<Recall::Entry> defined;
+        QHash<quint64, int> sameAs;
+        for (const Recall::Known::At &at : k.defined) {
+            if (at.same && sameAs.contains(at.same)) {
+                defined[sameAs.value(at.same)].also.append(Recall::place(at.folder, at.file, at.line));
+                continue;
+            }
+            if (at.same)
+                sameAs.insert(at.same, defined.size());
+            Recall::Entry e;
+            e.at = at;
+            defined.append(e);
+        }
+        for (const Recall::Entry &e : defined.mid(0, 20)) {
+            out += entrySaid(e.at, e.also, -1, QString());
+            const QStringList calls = defined.size() <= 4 ? recall.calls(e.at) : QStringList();
+            if (!calls.isEmpty())
+                out << QStringLiteral("    calls: ") + calls.join(", ");
+        }
+        if (defined.size() > 20)
+            out << QStringLiteral("and %1 more of that name").arg(defined.size() - 20);
         if (k.defined.isEmpty())
             out << QStringLiteral("No function or class in the learned folders is called %1.").arg(what);
         if (k.lines) {
@@ -2437,6 +3297,25 @@ QString seenSaid(const Recall &recall, const QString &what, const QString &text,
                 out << QStringLiteral("  %1 (%2)").arg(QDir::toNativeSeparators(f.first)).arg(f.second);
             if (k.most.size() > 12)
                 out << QStringLiteral("  and %1 more").arg(k.most.size() - 12);
+            // ...and in which functions
+            const QVector<Recall::Caller> callers = recall.callers(what, 13);
+            QStringList in;
+            for (const Recall::Caller &c : callers.mid(0, 12)) {
+                if (!c.name.isEmpty())
+                    in << QStringLiteral("  %1 (%2)%3").arg(c.name, Recall::place(c.folder, c.file, c.line))
+                              .arg(c.times > 1 ? QStringLiteral(" %1 times").arg(c.times) : QString());
+            }
+            if (!in.isEmpty()) {
+                out << QStringLiteral("In the functions:");
+                out += in;
+                if (callers.size() > 12)
+                    out << QStringLiteral("  and more");
+            }
+        }
+        if (!like.isEmpty()) {
+            out << QStringLiteral("With %1 in the name:").arg(what);
+            for (const Recall::Entry &e : like)
+                out += entrySaid(e.at, e.also, e.used, QStringLiteral("  "));
         }
         return out.join('\n') + "\n";
     }

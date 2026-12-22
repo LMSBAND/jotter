@@ -12,6 +12,12 @@
 // The last two do not read a word, so they still know code whose every name
 // was changed.
 //
+// Where the folder, or a folder in it, is a git checkout, the code of the
+// branches that are not checked out is learned as well, from git: a file as
+// it is on another branch, where that is not as any file checked out is. And
+// a folder inside a learned one is not learned by itself: it would all be
+// there twice.
+//
 // Code is recognised the way the Thousand Brains Project's Monty recognises
 // an object it touches (github.com/thousandbrainsproject/tbp.monty), in little:
 // every place is a hypothesis in every column. Each function read is one
@@ -55,11 +61,14 @@ public:
         int file = 0;                   // which of the folder's files
         float f[Width] = {};            // the columns' readings, one after another
         quint8 has = 0;                 // bit c: column c has something to go on
+        QString head, doc;              // what it says of itself: its head as one line, and the first line written about it
+        quint64 same = 0;               // its text, as a number: two with the same are the same, line for line
     };
     // A class (a struct, an enum): what the functions and the lines inside it belong to.
     struct Scope {
         QString name;
         int file = 0, line = 0, lines = 0;
+        QString doc;                    // the first line written about it
     };
     // One line of code, as the columns that read a line read it.
     struct Line {
@@ -138,6 +147,9 @@ public:
             QString folder, file, name;
             int line = 0;
             bool scope = false;         // a class, not a function
+            QString head, doc;          // as its Unit has them
+            quint64 same = 0;
+            int lines = 0;              // how long it is
         };
         QVector<At> defined;            // the functions and classes of that name
         int lines = 0, files = 0;       // how many lines use it, in how many files
@@ -145,6 +157,30 @@ public:
         bool keyword = false;           // a word of a language, not a name somebody gave
     };
     Known known(const QString &name) const;
+    int used(const QString &name) const;        // on how many lines that name is
+
+    // ---- looked up, as in a reference ------------------------------------------------
+    // What is asked for in words ("write a png", "wall"): the functions and
+    // classes whose name, or the line written about them, or file, has those
+    // words, the likeliest first. No word has to be the whole of a name. One
+    // that is in several places the same is given once, with the others in
+    // `also`. under: only what is in that folder or file. names: only by what
+    // they are called.
+    struct Entry {
+        Known::At at;
+        int used = 0;                   // how many lines use its name
+        QStringList also;               // the other places that have the same text
+    };
+    QVector<Entry> find(const QString &words, const QString &under = QString(), int most = 15, bool names = false) const;
+    // The functions that have the name on a line of theirs, the one that has it
+    // most first ("": the lines of a file that are in no function).
+    struct Caller {
+        QString folder, file, name;
+        int line = 0, times = 0;
+    };
+    QVector<Caller> callers(const QString &name, int most = 40) const;
+    // The functions of the learned folders that a function calls, as they come in it.
+    QStringList calls(const Known::At &at) const;
 
     // ---- the same thing twice --------------------------------------------------------
     // Lines of code that are in a learned folder more than once, the same
@@ -192,6 +228,11 @@ public:
     bool cellOf(const Known::At &at, const QString &like, QString *info, QString *code) const;
     static QString unlinked(const QString &info);       // the fence line of an ordinary cell again
     QString original(const QString &info) const;        // the file a linked cell is from, on this machine ("": it is not here)
+    // A file of a folder can be one of a git branch that is not checked out
+    // (see recall.cpp): which branch ("": it is a file on the disk), and the
+    // file's own name; and a place in either, as it is said.
+    static QString branchOf(const QString &file, QString *plain = nullptr);
+    static QString place(const QString &folder, const QString &file, int line = 0);
     static QString repoOf(const QString &folder);       // where a folder that is a git checkout was cloned from ("": it is none)
 
 private:
@@ -211,7 +252,11 @@ private:
 //     file:from-to    whether those lines of it are
 //     "-"             whether `text` is, read as `lang`
 //     a name          where the functions and classes of that name are, and how much it is used
-QString seenSaid(const Recall &recall, const QString &what, const QString &text = QString(), const QString &lang = QString());
+//     a folder        what is in it: its files, and their classes and functions
+//     words           the functions and classes that the words fit
+// under: (with words, or alone) only what is in that folder or file.
+QString seenSaid(const Recall &recall, const QString &what, const QString &text = QString(), const QString &lang = QString(),
+                 const QString &under = QString());
 
 // What `jotter --put` is to put in the document it is run from, as a cell.
 // what:
