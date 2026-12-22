@@ -185,6 +185,11 @@ public:
     // The cell made a link to where it was seen: its fence line and the file's
     // text. false: it was not seen, or not as a function with a name.
     bool link(const QString &info, const QString &code, const QString &notFile, QString *newInfo, QString *newCode) const;
+    // The cell that a function of a learned folder is: a fence line that links
+    // to it, as link() makes, and the file's text. like: where the file has
+    // several functions of that name, text like the one meant. false: it is
+    // a class, or the file is not as it was learned.
+    bool cellOf(const Known::At &at, const QString &like, QString *info, QString *code) const;
     static QString unlinked(const QString &info);       // the fence line of an ordinary cell again
     QString original(const QString &info) const;        // the file a linked cell is from, on this machine ("": it is not here)
     static QString repoOf(const QString &folder);       // where a folder that is a git checkout was cloned from ("": it is none)
@@ -207,5 +212,14 @@ private:
 //     "-"             whether `text` is, read as `lang`
 //     a name          where the functions and classes of that name are, and how much it is used
 QString seenSaid(const Recall &recall, const QString &what, const QString &text = QString(), const QString &lang = QString());
+
+// What `jotter --put` is to put in the document it is run from, as a cell.
+// what:
+//     a name          the function of that name in a learned folder: a cell that follows its file
+//     file:line       the function that is there (a name can be several functions': --seen says where each is)
+//     "-"             `text`, as a cell in `lang`
+// true: its fence line and text. false: there is no such cell, and `said` is why.
+bool cellAsked(const Recall &recall, const QString &what, const QString &text, const QString &lang,
+               QString *info, QString *code, QString *said);
 
 }  // namespace jot

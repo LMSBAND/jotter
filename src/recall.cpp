@@ -2344,6 +2344,22 @@ bool Recall::link(const QString &info, const QString &code, const QString &notFi
     return true;
 }
 
+bool Recall::cellOf(const Known::At &at, const QString &like, QString *info, QString *code) const
+{
+    Link l;
+    l.folder = QFileInfo(at.folder).fileName();
+    l.file = at.file;
+    l.name = at.name;
+    QString text;
+    if (at.scope || !textOf(at.folder + "/" + at.file, at.name, 1, like, &text))
+        return false;
+    l.repo = repoOf(at.folder);
+    l.at = stampOf(text);
+    *info = infoOf(fileLanguage(at.file), l);
+    *code = text;
+    return true;
+}
+
 // ---- asked from a command line ---------------------------------------------------
 
 namespace {
@@ -2485,6 +2501,104 @@ QString seenSaid(const Recall &recall, const QString &what, const QString &text,
     else
         out << QStringLiteral("%1 of the %2 %3 in %4.").arg(seen).arg(pieces.size()).arg(things, path) << kSeenMeans;
     return out.join('\n') + "\n";
+}
+
+bool cellAsked(const Recall &recall, const QString &what, const QString &text, const QString &lang,
+               QString *info, QString *code, QString *said)
+{
+    if (what.isEmpty() || what == "-") {
+        QString given = text;
+        given.replace("\r\n", "\n");
+        while (given.endsWith('\n'))
+            given.chop(1);
+        static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_+#.-]+$"));
+        if (given.trimmed().isEmpty())
+            *said = QStringLiteral("Nothing was given to put in the document: the cell's text goes to standard input.\n");
+        else if (!plain.match(lang).hasMatch() || lang == "output" || lang == "error")
+            *said = QStringLiteral("Say what language the cell is in: jotter --put - --lang python\n");
+        else {
+            *info = lang;
+            *code = given;
+            return true;
+        }
+        return false;
+    }
+    if (recall.folders().isEmpty()) {
+        *said = QStringLiteral("Jotter has not learned any folder yet (Cell > Seen Before > Learn a Folder).\n");
+        return false;
+    }
+
+    // a place: the function that is at that line of a file in a learned folder
+    static const QRegularExpression place(QStringLiteral(R"(^(.+?):(\d+)$)"));
+    const QRegularExpressionMatch m = place.match(what);
+    if (m.hasMatch() && QFileInfo(m.captured(1)).isFile()) {
+        const QString path = QDir::cleanPath(QFileInfo(m.captured(1)).absoluteFilePath());
+        const int line = m.captured(2).toInt();
+        QFile f(path);
+        for (const Recall::Folder &folder : recall.folders()) {
+            if (!path.startsWith(folder.path + "/") || !f.open(QIODevice::ReadOnly))
+                continue;
+            QString all = QString::fromUtf8(f.readAll());
+            f.close();
+            all.replace("\r\n", "\n");
+            const QStringList lines = all.split('\n');
+            const QString suffix = QFileInfo(path).suffix().toLower();
+            const QVector<Recall::Unit> units = suffix == "md" || suffix == "markdown" ? Recall::readDocument(all)
+                                                                                    : Recall::read(all, suffix, false);
+            for (int i = 0; i < units.size(); ++i) {
+                const int next = i + 1 < units.size() ? units[i + 1].line : lines.size() + 1;
+                if (line < units[i].line || line >= next || units[i].name.isEmpty())
+                    continue;
+                Recall::Known::At at;
+                at.folder = folder.path;
+                at.file = path.mid(folder.path.size() + 1);
+                at.name = units[i].name;
+                at.line = units[i].line;
+                if (recall.cellOf(at, lines.mid(units[i].line - 1, next - units[i].line).join('\n'), info, code))
+                    return true;
+            }
+        }
+        *said = QStringLiteral("There is no function at %1 in a learned folder (`jotter --seen NAME` says where one is).\n").arg(what);
+        return false;
+    }
+
+    // a name: as it is alone (gain), or with whose it is, as --seen says it (Pedal::gain)
+    static const QRegularExpression name(QStringLiteral(R"(^(?:[A-Za-z_]\w*(?:::|\.))*([A-Za-z_]\w*)$)"));
+    const QRegularExpressionMatch named = name.match(what);
+    if (!named.hasMatch()) {
+        *said = QStringLiteral("%1 is not a function's name, nor a line of a file (FILE:LINE).\n").arg(what);
+        return false;
+    }
+    QVector<Recall::Known::At> functions;
+    QSet<QString> places;       // (a folder learned inside another that was learned has each of its functions twice)
+    bool isClass = false;
+    for (const Recall::Known::At &at : recall.known(named.captured(1)).defined) {
+        const QString where = at.folder + "/" + at.file + ":" + QString::number(at.line);
+        if (at.scope)
+            isClass = isClass || at.name == what;
+        else if ((what == named.captured(1) || at.name == what) && !places.contains(where)) {
+            places.insert(where);
+            functions.append(at);
+        }
+    }
+    if (functions.size() == 1 && recall.cellOf(functions[0], QString(), info, code))
+        return true;
+    if (functions.size() > 1) {
+        QStringList out;
+        out << QStringLiteral("%1 is %2 functions. Say which, by its place (jotter --put FILE:LINE):").arg(what).arg(functions.size());
+        for (const Recall::Known::At &at : functions.mid(0, 20))
+            out << QStringLiteral("  %1:%2").arg(QDir::toNativeSeparators(at.folder + "/" + at.file)).arg(at.line);
+        if (functions.size() > 20)
+            out << QStringLiteral("  and %1 more").arg(functions.size() - 20);
+        *said = out.join('\n') + "\n";
+    } else if (functions.size() == 1) {
+        *said = QStringLiteral("%1 is not where it was when its folder was learned.\n").arg(what);
+    } else {
+        *said = isClass ? QStringLiteral("%1 is a class. A cell that follows a file is one function: a class's text goes in as "
+                                         "text (jotter --put - --lang ...).\n").arg(what)
+                        : QStringLiteral("No function in the learned folders is called %1.\n").arg(what);
+    }
+    return false;
 }
 
 }  // namespace jot

@@ -1,6 +1,8 @@
 #include "model.h"
 
+#include <QFileInfo>
 #include <QFont>
+#include <QHash>
 #include <QRegularExpression>
 #include <QTextList>
 #include <cmath>
@@ -52,6 +54,17 @@ QString withInfoValue(const QString &info, const QString &name, const QString &v
     if (h.hasMatch())
         out = out.left(h.capturedStart(0));
     return out + " " + name + "=\"" + clean + "\"" + tail;
+}
+
+QString fileLanguage(const QString &path)
+{
+    static const QHash<QString, QString> languages = {
+        {"py", "python"}, {"pyw", "python"}, {"sh", "bash"}, {"js", "javascript"}, {"mjs", "javascript"}, {"cjs", "javascript"},
+        {"rb", "ruby"}, {"pl", "perl"}, {"h", "c"}, {"cc", "cpp"}, {"cxx", "cpp"}, {"hpp", "cpp"}, {"hh", "cpp"},
+        {"rs", "rust"}, {"gv", "dot"}, {"gp", "gnuplot"}, {"mmd", "mermaid"}, {"ps1", "powershell"}, {"bat", "batch"},
+        {"cmd", "batch"}, {"md", "markdown"}, {"yml", "yaml"}, {"htm", "html"}, {"txt", "text"}, {"", "text"}};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return languages.value(suffix, suffix);
 }
 
 QString cellLabel(const QString &info)

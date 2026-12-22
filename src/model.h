@@ -61,6 +61,7 @@ QString langName(const QString &info);          // 'python title="x"' / '{.pytho
 QString infoValue(const QString &info, const QString &name);     // 'python title="x"', "title" -> "x" ("": it has none)
 QString withInfoValue(const QString &info, const QString &name, const QString &value);  // ...set, or taken out for ""
 QString cellLabel(const QString &info);         // what a cell's tag says: its language, and the file it is from if it is linked
+QString fileLanguage(const QString &path);      // the language a cell holding that file's text is in, going by its name
 QTextTable *tableOf(const QTextBlock &block);
 QVector<QTextFragment> fragments(const QTextBlock &block);
 bool objectFormat(const QTextBlock &block, int objectType, QTextCharFormat *out = nullptr);

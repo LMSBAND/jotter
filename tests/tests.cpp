@@ -20,6 +20,8 @@
 #include <QMenuBar>
 
 #include <QApplication>
+#include <atomic>
+#include <thread>
 #include <QCheckBox>
 #include <QAbstractTextDocumentLayout>
 #include <QDialogButtonBox>
@@ -4434,6 +4436,44 @@ static void test_recall()
             CHECK(said.contains("1 of the 1 cells in "));
             Recall none(code.path() + "/none.dat");
             CHECK(seenSaid(none, copy).startsWith("Jotter has not learned any folder yet"));
+
+            // ...and what `jotter --put` gives a document: a function of the folder, as a cell that follows its file
+            QString info, text, why, info2, text2;
+            CHECK(cellAsked(r, "gain", QString(), QString(), &info, &text, &why));
+            CHECK_EQ(langName(info), QString("cpp"));
+            CHECK_EQ(infoValue(info, "from"), QString("work/src/pedal.cpp#Pedal::gain"));
+            CHECK(!infoValue(info, "at").isEmpty());
+            CHECK(text.startsWith("double Pedal::gain(double in) const\n{\n") && text.endsWith("/ 10.0;\n}"));
+            CHECK(r.fetch(info, text, QString(), &info2, &text2) == Recall::Same);      // a linked cell like any other
+            CHECK(cellAsked(r, work + "/src/pedal.cpp:24", QString(), QString(), &info2, &text2, &why));   // by its place
+            CHECK_EQ(info2, info);
+            CHECK_EQ(text2, text);
+            CHECK(cellAsked(r, "Pedal::gain", QString(), QString(), &info2, &text2, &why));     // by the name --seen gives it
+            CHECK_EQ(info2, info);
+            CHECK(!cellAsked(r, "Stage::gain", QString(), QString(), &info2, &text2, &why));
+            CHECK_EQ(why, QString("No function in the learned folders is called Stage::gain.\n"));
+            CHECK(!cellAsked(r, work + "/src/pedal.cpp:5", QString(), QString(), &info2, &text2, &why));
+            CHECK(why.startsWith("There is no function at " + work + "/src/pedal.cpp:5 in a learned folder"));
+            CHECK(!cellAsked(r, copy + ":24", QString(), QString(), &info2, &text2, &why));     // not in a learned folder
+            CHECK(!cellAsked(r, "add", QString(), QString(), &info2, &text2, &why));            // a name that is two functions'
+            CHECK(why.contains(" functions. Say which, by its place (jotter --put FILE:LINE):\n  " + work + "/src/jobs.cpp:3\n"));
+            const QString second = why.section('\n', 2, 2).trimmed();
+            CHECK(cellAsked(r, second, QString(), QString(), &info2, &text2, &why));
+            CHECK(text2.startsWith("void Job::add(const QString &text, Item::Kind kind)\n"));
+            CHECK(!cellAsked(r, "Pedal", QString(), QString(), &info2, &text2, &why));
+            CHECK(why.startsWith("Pedal is a class."));
+            CHECK(!cellAsked(r, "nobody_has_this_name", QString(), QString(), &info2, &text2, &why));
+            CHECK_EQ(why, QString("No function in the learned folders is called nobody_has_this_name.\n"));
+            CHECK(!cellAsked(none, "gain", QString(), QString(), &info2, &text2, &why));
+            CHECK(why.startsWith("Jotter has not learned any folder yet"));
+            // or text of its own, in a language
+            CHECK(cellAsked(none, "-", "print(1)\n\n", "python", &info2, &text2, &why));
+            CHECK_EQ(info2, QString("python"));
+            CHECK_EQ(text2, QString("print(1)"));
+            CHECK(!cellAsked(none, "-", "print(1)\n", QString(), &info2, &text2, &why));
+            CHECK(why.contains("--lang"));
+            CHECK(!cellAsked(none, "-", " \n", "python", &info2, &text2, &why));
+            CHECK(!cellAsked(none, "-", "x", "output", &info2, &text2, &why));
         }
 
         // every line of code is a place too; a brace alone, a comment, an empty line are not
@@ -5221,6 +5261,18 @@ static void test_claude()
         CHECK(slurp("args.txt").contains("Do not change that document's own file"));
         CHECK(slurp("path.txt").startsWith(dir + ":"));
         CHECK(!args.contains("--permission-mode"));
+        CHECK(!slurp("args.txt").contains("jotter --put"));     // (no page to put a cell on)
+        // on a page: it may give the page a cell
+        k.page = "the-page";
+        CHECK(run("claude doc=\"/home/me/notes.md\"", "Write me one."));
+        args = slurp("args.txt").split('\n', Qt::SkipEmptyParts);
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 3), QString("Bash(jotter --put *)"));
+        CHECK_EQ(args.value(args.indexOf("--allowedTools") + 4), QString("--append-system-prompt"));
+        CHECK(slurp("args.txt").contains("`jotter --put NAME`") && slurp("args.txt").contains("`jotter --put - --lang LANG`"));
+        CHECK(!args.contains("--permission-mode"));
+        CHECK(run("sh", "printf %s \"$JOTTER_PAGE\""));         // every cell is told where its page is
+        CHECK_EQ(results.last().items.value(0).text, QString("the-page"));
+        k.page.clear();
         Kernel::askpassProgram.clear();
 
         // the conversation it goes on with, the document, a model; and what the user lets it do
@@ -5363,6 +5415,75 @@ static void test_claude()
         t.ed.runAll();
         CHECK(!t.ed.cellBusy());
         CHECK(t.md().contains("Not this"));
+    }
+
+    // a cell given to the page (`jotter --put`, as Claude does from a claude cell)
+    {
+        Typist t;
+        auto until = [&](const std::function<bool()> &done) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!done() && timer.elapsed() < 20000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return done();
+        };
+        // with nothing running: under the cell the cursor is in, which stays where it is
+        const QString notes = "Notes.\n\n```python\nx = 1\n```\n\nMore.\n";
+        t.ed.loadMarkdown(notes);
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        const int was = t.ed.textCursor().position();
+        bool in = false;
+        QString said = t.ed.putCell("python from=\"work/lib.py#clamp\" at=\"1c9f02ab\"", "def clamp(x):\n    return x", &in);
+        CHECK(in);
+        CHECK_EQ(said, QString("Put in the document under the cell the cursor is in: a python cell that is clamp of work/lib.py, and follows that file.\n"));
+        CHECK_EQ(t.md(), QString("Notes.\n\n```python\nx = 1\n```\n\n```python from=\"work/lib.py#clamp\" at=\"1c9f02ab\"\ndef clamp(x):\n    return x\n```\n\nMore.\n"));
+        CHECK_EQ(cellHeads(t.ed.document()).size(), 2);
+        CHECK_EQ(t.ed.textCursor().position(), was);
+        CHECK(t.tidy());
+        t.ed.undoStep();
+        CHECK_EQ(t.md(), notes);
+        CHECK(t.ed.putCell("python", "  \n", &in).startsWith("Nothing was given") && !in);
+        t.ed.takesCells = false;                        // a program's file is its one cell
+        CHECK(t.ed.putCell("python", "y = 2", &in).startsWith("This is a program's file") && !in);
+        CHECK_EQ(t.md(), notes);
+        t.ed.takesCells = true;
+
+        // while a claude cell runs: under it and what it has said, in the order given; through the page's door
+        const QString asked = "```claude\nTake your time.\n```\n\nAfter.\n";
+        t.ed.loadMarkdown(asked);
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        qputenv("SAY", "slow");
+        t.ed.runCell(false);
+        CHECK(t.ed.cellBusy());
+        CHECK(!t.ed.kernel()->page.isEmpty());
+        QTest::qWait(300);
+        QString heard;
+        bool given = false;
+        std::atomic<bool> back{false};
+        std::thread program([&] {
+            heard = Editor::giveCell(t.ed.kernel()->page, "python", "a = 1\nb = 2", &given);
+            back = true;
+        });
+        CHECK(until([&] { return back.load(); }));
+        program.join();
+        CHECK(given);
+        CHECK_EQ(heard, QString("Put in the document under the cell that is running, as a python cell.\n"));
+        t.ed.putCell("bash", "echo two", &in);
+        CHECK(in);
+        const QString cells = "```python\na = 1\nb = 2\n```\n\n```bash\necho two\n```\n\nAfter.\n";
+        CHECK_EQ(t.md(), QString("```claude\n\n```\n\n```output\n> Take your time.\n```\n\n" + cells));
+        CHECK(cellHead(t.ed.textCursor().block()) == cellHeads(t.ed.document()).value(0));      // still in the claude cell
+        t.ed.interrupt();
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        const QString stopped = "```claude\n\n```\n\n```output\n> Take your time.\n\n```\n\n```error\nStopped.\n```\n\n" + cells;
+        CHECK_EQ(t.md(), stopped);                      // what it says goes on above them
+        CHECK(t.tidy());
+        t.ed.undoStep();                                // one Undo: the answer and the cells go, what was asked is back
+        CHECK_EQ(t.md(), asked);
+        t.ed.redoStep();
+        CHECK_EQ(t.md(), stopped);
+        CHECK(Editor::giveCell("no-such-page", "python", "c = 3", &given).contains("not open any more") && !given);
+        qunsetenv("SAY");
     }
     qunsetenv("JOTTER_CLAUDE");
 #endif

@@ -59,6 +59,10 @@ int main(int argc, char **argv)
                         "           the functions of a file, some lines of it, text on standard input;\n"
                         "           or where a name is a function's or a class's and how much it is used.\n"
                         "           Alone: the folders.\n"
+                        "       jotter --put [name | file:line | -] [--lang py]\n"
+                        "           from a cell of an open document: a cell put into that document, under it.\n"
+                        "           A function of a learned folder, by its name or its place (the cell then\n"
+                        "           follows its file); or text on standard input, in a language.\n"
                         "       jotter --pdf file.md out.pdf [a4|letter]\n"
                         "           the document printed to a PDF, as Export as PDF does, with no window.\n");
             return 0;
@@ -115,6 +119,39 @@ int main(int argc, char **argv)
                 recall.load();
             std::fputs(jot::seenSaid(recall, what, text, lang).toUtf8().constData(), stdout);
             return 0;
+        }
+        if (!std::strcmp(argv[i], "--put")) {
+            QCoreApplication app(argc, argv);
+            QCoreApplication::setOrganizationName("jotter");
+            QCoreApplication::setApplicationName("jotter");
+            QString what, lang, text;
+            for (int j = i + 1; j < argc; ++j) {
+                if (!std::strcmp(argv[j], "--lang") && j + 1 < argc)
+                    lang = QString::fromLocal8Bit(argv[++j]);
+                else if (what.isEmpty())
+                    what = QString::fromLocal8Bit(argv[j]);
+            }
+            const QString page = qEnvironmentVariable("JOTTER_PAGE");   // (Kernel::page: the document the cell is in)
+            if (page.isEmpty()) {
+                std::fputs("jotter --put is for a cell of a document open in Jotter: there is no document here to put anything in.\n", stdout);
+                return 2;
+            }
+            jot::Recall recall;
+            if (what.isEmpty() || what == "-") {
+                QFile in;
+                if (in.open(stdin, QIODevice::ReadOnly))
+                    text = QString::fromUtf8(in.readAll());
+            } else if (QSettings().value("seenFresh", true).toBool()) {
+                recall.refresh();       // (as --seen: the folders as they are now)
+            } else {
+                recall.load();
+            }
+            QString info, code, said;
+            bool ok = jot::cellAsked(recall, what, text, lang, &info, &code, &said);
+            if (ok)
+                said = jot::Editor::giveCell(page, info, code, &ok);
+            std::fputs(said.toUtf8().constData(), stdout);
+            return ok ? 0 : 1;
         }
     }
     if (jot::isAskpassCall(argc, argv))

@@ -67,6 +67,11 @@ public:
     // in (doc="..."), and a model (model="...").
     QString claudeMode;
     QString claudeSession() const { return m_claudeSession; }   // the conversation the last claude cell was part of ("": it had none)
+    // Where a program that a cell runs reaches the page the cell is on: the
+    // editor's own door (Editor::putCell), which every cell finds the name of
+    // in JOTTER_PAGE. `jotter --put` gives it a cell to put in the document.
+    // "": there is none.
+    QString page;
 
     // Variables every cell finds in its environment, whatever its language.
     // They are the user's own (passwords, the database to use): kept in

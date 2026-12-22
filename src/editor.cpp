@@ -21,6 +21,10 @@
 #include <QFileInfo>
 #include <QHelpEvent>
 #include <QImageReader>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
@@ -35,6 +39,7 @@
 #include <QToolTip>
 #include <QUrl>
 #include <QtMath>
+#include <memory>
 
 namespace jot {
 
@@ -81,6 +86,40 @@ Editor::Editor(QWidget *parent) : QTextEdit(parent), theme(Theme::systemIsDark()
     layout->registerHandler(ObjFold, new FoldHandler(this));
     m_renderer = new Renderer(doc, theme);
     m_kernel = new Kernel(this);
+
+    // The page's door: a program that a cell runs gives it a cell (one line of
+    // JSON, its fence line and its text) and is told what became of it.
+    m_door = new QLocalServer(this);
+    m_door->setSocketOptions(QLocalServer::UserAccessOption);
+    static int doors = 0;
+    const QString door = QStringLiteral("jotter-page-%1-%2").arg(QCoreApplication::applicationPid()).arg(++doors);
+    if (!m_door->listen(door)) {
+        QLocalServer::removeServer(door);       // left behind by a Jotter that went down
+        m_door->listen(door);
+    }
+    if (m_door->isListening())
+        m_kernel->page = m_door->fullServerName();
+    connect(m_door, &QLocalServer::newConnection, this, [this] {
+        while (QLocalSocket *asker = m_door->nextPendingConnection()) {
+            connect(asker, &QLocalSocket::disconnected, asker, &QObject::deleteLater);
+            auto given = std::make_shared<QByteArray>();
+            connect(asker, &QLocalSocket::readyRead, this, [this, asker, given] {
+                given->append(asker->readAll());
+                const int end = given->indexOf('\n');
+                if (end < 0)
+                    return;         // not all of it yet
+                const QJsonObject cell = QJsonDocument::fromJson(given->left(end)).object();
+                given->clear();
+                bool in = false;
+                const QString said = putCell(cell.value("info").toString(), cell.value("code").toString(), &in);
+                asker->write((in ? "+" : "-") + said.toUtf8());
+                asker->flush();
+                asker->disconnectFromServer();
+            });
+            if (asker->bytesAvailable())
+                emit asker->readyRead();
+        }
+    });
 
     connect(doc, &QTextDocument::contentsChange, this, &Editor::onContentsChange);
     connect(doc, &QTextDocument::contentsChanged, this, &Editor::onContentsChanged);

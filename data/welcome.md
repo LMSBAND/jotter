@@ -431,6 +431,7 @@ Jotter can learn your folders of code and tell you when a cell holds something i
 - [ ] **Use the Original** makes the cell a *linked cell*: it follows the file, and **Update Linked Cells** brings in what changed there
 - [ ] **View > Learned Folders** shows the folders and their files down the left side; double-click one to open it
 - [ ] In a terminal, `jotter --seen file.py` (or `jotter --seen name`) says the same thing; a claude cell can ask it too
+- [ ] In a claude cell, ask for a function you know is in a learned folder ("put my clamp function here"): it goes in under the cell as a linked cell. Ask for something new and what Claude writes goes in as a cell too. Nothing runs them; Ctrl+Z takes them out with the answer
 
 ## Reports
 

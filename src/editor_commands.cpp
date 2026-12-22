@@ -15,9 +15,11 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QInputDialog>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QLabel>
+#include <QLocalSocket>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -633,16 +635,7 @@ bool Editor::isTextFile(const QString &path)
     return !f.read(8192).contains('\0');
 }
 
-QString Editor::fileLanguage(const QString &path)
-{
-    static const QHash<QString, QString> languages = {
-        {"py", "python"}, {"pyw", "python"}, {"sh", "bash"}, {"js", "javascript"}, {"mjs", "javascript"}, {"cjs", "javascript"},
-        {"rb", "ruby"}, {"pl", "perl"}, {"h", "c"}, {"cc", "cpp"}, {"cxx", "cpp"}, {"hpp", "cpp"}, {"hh", "cpp"},
-        {"rs", "rust"}, {"gv", "dot"}, {"gp", "gnuplot"}, {"mmd", "mermaid"}, {"ps1", "powershell"}, {"bat", "batch"},
-        {"cmd", "batch"}, {"md", "markdown"}, {"yml", "yaml"}, {"htm", "html"}, {"txt", "text"}, {"", "text"}};
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    return languages.value(suffix, suffix);
-}
+QString Editor::fileLanguage(const QString &path) { return jot::fileLanguage(path); }
 
 // A file's text as a cell of its own, below the cell the cursor is in: to read, to change, to run.
 void Editor::loadFileCell(const QString &path)
@@ -972,6 +965,7 @@ void Editor::runNext()
         }
         m_running = ref;
         m_isRunning = true;
+        m_lastPut = QTextCursor();
         m_stopped = false;
         m_typed.clear();
         m_liveSteps = -1;       // (its output is an undo step of its own)
@@ -1652,6 +1646,95 @@ void Editor::setCellLanguage(const QTextBlock &head, const QString &lang)
     if (kindOf(head) == Code)
         m_renderer->rehighlightRun(head);
     viewport()->update();
+}
+
+QString Editor::putCell(const QString &info, const QString &code, bool *ok)
+{
+    if (ok)
+        *ok = false;
+    const QString lang = langName(info);
+    if (lang.isEmpty() || code.trimmed().isEmpty())
+        return tr("Nothing was given to put in the document.") + "\n";
+    if (!takesCells)
+        return tr("This is a program's file, not a document: it is the one cell.") + "\n";
+    QTextDocument *doc = document();
+    const QTextCursor user = textCursor();
+    const int userPos = user.position(), userAnchor = user.anchor();
+
+    // under what: the last cell given in this run, the running cell, or the one the cursor is in
+    QTextBlock under;
+    const QTextBlock running = m_isRunning ? headOf(m_running) : QTextBlock();
+    const QTextBlock last = m_isRunning && !m_lastPut.isNull() ? cellHead(m_lastPut.block()) : QTextBlock();
+    if (last.isValid() || running.isValid()) {
+        under = cellEnd(last.isValid() ? last : running);
+    } else if (QTextTable *table = user.currentTable()) {
+        QTextCursor past(doc);
+        past.setPosition(table->lastPosition() + 1);
+        under = past.block();
+    } else {
+        const QTextBlock block = user.block(), head = cellHead(block);
+        const Kind k = kindOf(block);
+        under = head.isValid() ? cellEnd(head) : (k == Para || k == Heading) ? block : runLast(block);
+    }
+    const int at = under.position() + under.length() - 1;
+    // (where a running cell with an empty first line is known to end, as long as it has printed nothing since)
+    const bool endsThere = m_isRunning && !m_running.end.isNull() && m_running.end.position() == at;
+
+    QTextCursor c(doc);
+    const int steps = doc->availableUndoSteps();
+    if (m_liveSteps >= 0 && steps == m_liveSteps)
+        c.joinPreviousEditBlock();      // (with what the running cell has printed: one step)
+    else
+        c.beginEditBlock();
+    c.setPosition(at);
+    c.insertBlock(blockFmt(Code, 0, info), QTextCharFormat());
+    c.insertText(code, QTextCharFormat());
+    c.endEditBlock();
+    noteRunEdit(steps);
+    if (m_isRunning) {
+        m_liveSteps = doc->availableUndoSteps();
+        m_lastPut = QTextCursor(doc->findBlock(at + 1));
+    }
+    // A cursor that was at the end of what is above has been carried into the new cell: the running cell's own...
+    if (endsThere)
+        m_running.end.setPosition(at);
+    // ...and the one someone is typing with.
+    QTextCursor now = textCursor();
+    if (userPos <= at && (now.position() != userPos || now.anchor() != userAnchor)) {
+        now.setPosition(userAnchor);
+        now.setPosition(userPos, QTextCursor::KeepAnchor);
+        setTextCursor(now);
+    }
+    viewport()->update();
+    emit cellsChanged();
+    if (ok)
+        *ok = true;
+
+    const QString from = infoValue(info, QStringLiteral("from"));
+    const QString where = running.isValid() ? tr("under the cell that is running") : tr("under the cell the cursor is in");
+    return (from.isEmpty() ? tr("Put in the document %1, as a %2 cell.").arg(where, lang)
+                           : tr("Put in the document %1: a %2 cell that is %3 of %4, and follows that file.")
+                                 .arg(where, lang, from.section('#', -1), from.section('#', 0, 0))) + "\n";
+}
+
+QString Editor::giveCell(const QString &page, const QString &info, const QString &code, bool *ok)
+{
+    if (ok)
+        *ok = false;
+    QLocalSocket door;
+    door.connectToServer(page);
+    if (page.isEmpty() || !door.waitForConnected(3000))
+        return tr("The document this cell was run from is not open any more: nothing was put in it.") + "\n";
+    door.write(QJsonDocument(QJsonObject{{"info", info}, {"code", code}}).toJson(QJsonDocument::Compact) + '\n');
+    QByteArray said;
+    while (door.state() != QLocalSocket::UnconnectedState && door.waitForReadyRead(10000))
+        said += door.readAll();
+    said += door.readAll();
+    if (said.size() < 2)
+        return tr("The document did not answer: nothing may have been put in it.") + "\n";
+    if (ok)
+        *ok = said.startsWith('+');
+    return QString::fromUtf8(said.mid(1));           // (the first character says whether it is in)
 }
 
 int Editor::relink(const Fetch &fetch, bool quiet, const QTextBlock &only)

@@ -640,6 +640,8 @@ QProcessEnvironment Kernel::cellEnvironment(QProcessEnvironment env) const
     }
     for (auto it = m_env.constBegin(); it != m_env.constEnd(); ++it)
         env.insert(it.key(), it.value());
+    if (!page.isEmpty())
+        env.insert("JOTTER_PAGE", page);        // (see kernel.h: what `jotter --put` gives a cell to)
     return env;
 }
 
@@ -1326,10 +1328,16 @@ void Kernel::runClaude(Job *job)
         args << "--resume" << resume;
     if (plain.match(model).hasMatch())
         args << "--model" << model;
-    // Asking what Jotter has seen before changes nothing, so it needs no permission (what else it may do: claudeMode).
+    // Asking what Jotter has seen before changes nothing, so it needs no permission. Nor does a cell given to the
+    // page: it goes in under this one, in sight, nothing runs it, and Undo takes it out with the answer. (What
+    // else Claude may do: claudeMode.)
     const QString jotter = jotterDir();
-    if (!jotter.isEmpty())
+    const bool puts = !jotter.isEmpty() && !page.isEmpty();
+    if (!jotter.isEmpty()) {
         args << "--allowedTools" << "Bash(jotter --seen)" << "Bash(jotter --seen *)";
+        if (puts)
+            args << "Bash(jotter --put *)";
+    }
     args << "--append-system-prompt"
          << QStringLiteral("You are being run from a code cell in Jotter, a word processor with runnable code cells%1. "
                            "What the cell says is what you are asked; your working folder is the document's. "
@@ -1348,7 +1356,20 @@ void Kernel::runClaude(Job *job)
                                                        "the same of those lines, `jotter --seen NAME` where a function or class of "
                                                        "that name is and how much the name is used, and `jotter --seen` alone "
                                                        "which folders it has learned. Use it when asked whether code was seen or "
-                                                       "written before, is a copy, or where something is."));
+                                                       "written before, is a copy, or where something is, and before writing code "
+                                                       "that may be there already.")
+                                        + (puts ? QStringLiteral(" Code that is asked for goes into the document as a cell of its own, "
+                                                                 "under this one, with the command `jotter --put`; do not also print "
+                                                                 "it in your reply. `jotter --put NAME` puts in the function of that "
+                                                                 "name from a learned folder, as it is, and the cell then follows its "
+                                                                 "file: when the file changes, so does the cell. Do that when a "
+                                                                 "function that is there already is what is wanted. `jotter --put "
+                                                                 "FILE:LINE` is the same for the function at that place, where a name "
+                                                                 "is several. For code you write, `jotter --put - --lang LANG` takes "
+                                                                 "the cell's text on standard input (a here-document with a quoted "
+                                                                 "delimiter). Each call is one cell; they go in, in order, and nothing "
+                                                                 "runs them. Say in a line what you put in.")
+                                                 : QString()));
 
     m_onceOut.clear();
     m_claudeBuf.clear();

@@ -16,6 +16,7 @@
 #include <QTextEdit>
 
 class QCompleter;
+class QLocalServer;
 class QStringListModel;
 
 namespace jot {
@@ -82,6 +83,17 @@ public:
     // as through what a run printed. How many cells changed.
     using Fetch = std::function<bool(const QString &info, const QString &code, QString *newInfo, QString *newCode)>;
     int relink(const Fetch &fetch, bool quiet, const QTextBlock &only = QTextBlock());
+    // A cell given to the page by a program that a cell runs (`jotter --put`,
+    // as Claude does from a claude cell: see Kernel::page). It goes under the
+    // running cell and what that printed - under the last one given in the
+    // same run, so that they stand in the order they came - or, with nothing
+    // running, under the cell the cursor is in. It is not something typed:
+    // the cursor stays where it is, nothing runs it, and it is part of the
+    // run's own undo step. What to say back to the program; ok: it is in.
+    QString putCell(const QString &info, const QString &code, bool *ok = nullptr);
+    bool takesCells = true;     // (false: the file is a program shown as one cell, and a second would be written into it)
+    // ...and the program's side of it: a cell given to the page at that door. What the page said back; ok: it was put in.
+    static QString giveCell(const QString &page, const QString &info, const QString &code, bool *ok = nullptr);
 
     // ---- the storyboard: frames to doodle in, each belonging to a line ------
     struct Board { QTextBlock block; QString drawing; };
@@ -275,6 +287,8 @@ private:
     bool m_asking = false;                          // the running cell is a claude cell...
     QString m_asked;                                // ...this was asked in it...
     QVector<Kernel::Item> m_saidBefore;             // ...and this was under it already
+    QTextCursor m_lastPut;                          // in the cell that was last given to the page in this run (putCell); null: none yet
+    QLocalServer *m_door = nullptr;                 // where `jotter --put` reaches this page
     QVector<Kernel::Item> said(const QTextBlock &head) const;
     QVector<Kernel::Item> conversation(const QVector<Kernel::Item> &items) const;
     QTimer *m_live = nullptr;                       // output arriving is shown at most this often

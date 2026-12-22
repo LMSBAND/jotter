@@ -2080,6 +2080,7 @@ void MainWindow::open(const QString &path)
         text = code = decodeText(file.readAll(), &m_codec, &m_bom);
     }
     m_program = programLanguage(path, code);
+    m_editor->takesCells = m_program.isEmpty();
     if (!m_program.isEmpty()) {
         m_crlf = code.contains("\r\n");
         code.replace("\r\n", "\n");
