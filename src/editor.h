@@ -23,6 +23,7 @@ class QStringListModel;
 namespace jot {
 
 class Renderer;
+struct PhotoMarks;
 
 class Editor : public QTextEdit
 {
@@ -157,6 +158,14 @@ public slots:
     void insertCell(const QString &code = QString(), const QString &lang = QString(), bool run = false);
     void insertImageFile(const QString &path);
     void insertImage(const QImage &image, const QString &alt = QString(), qreal pageShare = 0);
+    // A picture of the document's, drawn and written on (photo.h). pictureMarks: the photo under the picture
+    // at pos and what is on it (false: it is not a picture that is a file on this computer). setPictureMarks:
+    // the picture in the document becomes that photo with these on it (with none, the photo as it went in),
+    // which is one edit of the document and one step to undo. drawOnPicture: the window to do it in, for the
+    // picture at pos (-1: the one that is selected).
+    bool pictureMarks(int pos, QImage *photo, PhotoMarks *marks) const;
+    bool setPictureMarks(int pos, const PhotoMarks &marks);
+    void drawOnPicture(int pos = -1);
     void insertTable(int rows, int columns, const QStringList &headers = QStringList());
     static QStringList commandHeaders();            // the header of a table of commands
     void tableOp(const QString &op);        // row-above row-below col-left col-right del-row del-col del-table

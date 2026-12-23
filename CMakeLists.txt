@@ -25,6 +25,7 @@ add_library(jottercore STATIC
   src/kernel.cpp
   src/askpass.cpp
   src/meme.cpp
+  src/photo.cpp
   src/vault.cpp
   src/mathtex.cpp
   src/objects.cpp

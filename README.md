@@ -115,6 +115,17 @@ picture is one of your own, one on the clipboard, or one of the hundred most
 used templates, which Jotter fetches from imgflip.com when that button is
 pressed and keeps for a week. The meme goes in as an ordinary picture.
 
+Insert > Photo puts in one photo or several. A camera's file goes in the right
+way up (where the camera only noted which way up it was held) and no bigger
+than 2560 pixels on its longer side; the camera's own file is not touched.
+Double-click any picture to draw on it (a pen in a colour and a width, an
+eraser that takes out the lines it is drawn across) and to write on it (boxes
+of text, dragged where they go). The photo itself is kept as it was: what is on
+it is a layer beside it in the document's folder (`beach.drawn-1c9f02ab.json`),
+and the Markdown refers to the two flattened into one ordinary picture
+(`beach.drawn-1c9f02ab.jpg`), so it can be opened again and changed, or taken
+off, and other programs show what Jotter shows.
+
 While you type in a cell, a small list offers to finish the line with what the
 document already holds: lines of its other cells, `code` in its text, what its
 tables say, and names its code uses. Tab takes the first offer, the arrows and
@@ -344,6 +355,7 @@ Opening a document never runs anything; outputs are stored in the file.
 | `src/kernel.*`, `data/kernel_worker.py` | running cells; the Python session |
 | `src/askpass.*` | Jotter as the askpass program of a cell's ssh, git and sudo -A |
 | `src/meme.*`, `data/meme_worker.py` | Insert > Meme: the words drawn on, the templates fetched |
+| `src/photo.*` | Insert > Photo; drawing and writing on a picture, kept as a layer beside it |
 | `src/claudepanel.*`, `src/heckler.*` | Claude in a window of its own; the heckler in its corner, which has no tools, and its sidelines |
 | `src/mathtex.*`, `data/mathtext_worker.py` | formulas to images: LaTeX, or matplotlib where there is none |
 | `src/exporter.*`, `src/pdfhelper.cpp` | HTML and PDF export |

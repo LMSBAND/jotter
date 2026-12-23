@@ -99,22 +99,39 @@ QFont fitted(const QString &family, const QString &text, qreal width, qreal heig
     }
 }
 
-// White letters with a black edge, each line centred in `box`.
-void outlined(QPainter &p, const QFont &font, const QStringList &lines, const QRectF &box)
+// Letters with an edge that sets them off the picture, each line centred in `box`: white ones with a black
+// edge, as memes have them, or any colour, with a white edge where the letters are dark.
+void outlined(QPainter &p, const QFont &font, const QStringList &lines, const QRectF &box, const QColor &colour = Qt::white)
 {
     const QFontMetricsF m(font);
     QPainterPath path;
+    path.setFillRule(Qt::WindingFill);      // (a letter whose strokes cross, a k, is filled where they cross too)
     qreal y = box.top() + m.ascent();
     for (const QString &line : lines) {
         path.addText(box.left() + (box.width() - m.horizontalAdvance(line)) / 2, y, font, line);
         y += m.lineSpacing();
     }
-    QPen edge(Qt::black, qMax(2.0, font.pixelSize() / 7.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    const QColor around = colour.lightnessF() < 0.35 ? Qt::white : Qt::black;
+    QPen edge(around, qMax(2.0, font.pixelSize() / 7.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     p.strokePath(path, edge);
-    p.fillPath(path, Qt::white);
+    p.fillPath(path, colour);
 }
 
 }  // namespace
+
+QStringList memeLines(const QString &text, const QFont &font, qreal width, QSizeF *room)
+{
+    const QFontMetricsF m(font);
+    const QStringList lines = wrap(text, m, width);
+    if (room)
+        *room = QSizeF(qMax(widest(lines, m), m.averageCharWidth()), qMax(1, lines.size()) * m.lineSpacing());
+    return lines;
+}
+
+void drawMemeLines(QPainter &painter, const QFont &font, const QStringList &lines, const QRectF &box, const QColor &colour)
+{
+    outlined(painter, font, lines, box, colour);
+}
 
 MemeSpec MemeSpec::classic(const QString &top, const QString &bottom)
 {

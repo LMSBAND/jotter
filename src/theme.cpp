@@ -138,6 +138,10 @@ QDialog QPushButton:default { background: #FF00FF; color: #FFFFFF; border-color:
 QDialog QPushButton:default:hover { background: #FFFF00; color: #000000; }
 QDialog QLineEdit, QDialog QPlainTextEdit, QDialog QSpinBox, QDockWidget QLineEdit { background: #000000; color: #00FF00; border: 2px inset #808080;
            padding: 4px; selection-background-color: #FF00FF; font-family: "%1"; }
+QDialog#photo QToolButton { background: #C0C0C0; color: #000000; border: 2px outset #C0C0C0; padding: 3px 6px; font-family: "%1"; }
+QDialog#photo QToolButton:hover { background: #00FFFF; }
+QDialog#photo QToolButton:pressed, QDialog#photo QToolButton:checked { background: #FF00FF; border-style: inset; }
+QDialog#photo QToolButton:disabled { background: #808080; color: #404040; }
 QDialog QTextBrowser { background: #16213e; color: #C0C0C0; border: none; }
 QDialog QProgressBar { background: #000000; border: 2px inset #808080; text-align: center; color: #FFFFFF; }
 QDialog QProgressBar::chunk { background: #FF00FF; }

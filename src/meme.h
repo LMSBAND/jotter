@@ -55,6 +55,11 @@ struct MemeLayout {
 QString memeFamily(MemeSpec::Style style);          // the style's own lettering, as this computer has it
 QString memeFont(const QString &name);              // "impact", "caption", "comic", "typewriter": its family
 QImage renderMeme(const QImage &picture, const MemeSpec &spec, MemeLayout *layout = nullptr);
+// Words set as a meme's are, for other pictures with words on them (photo.h): the lines they break into
+// where no line may be wider than `width`, the room those take, and the lines drawn in `box`, each centred,
+// in a colour, with an edge that sets them off what is behind (black, or white around dark letters).
+QStringList memeLines(const QString &text, const QFont &font, qreal width, QSizeF *room = nullptr);
+void drawMemeLines(QPainter &painter, const QFont &font, const QStringList &lines, const QRectF &box, const QColor &colour = Qt::white);
 
 // The meme as it will be, to drag the words about on; or, cropping, the
 // whole picture with the part that is used marked out.

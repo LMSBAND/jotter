@@ -3,12 +3,14 @@
 
 #include "markdown.h"
 #include "mathtex.h"
+#include "photo.h"
 #include "render.h"
 
 #include <memory>
 #include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -991,8 +993,125 @@ void Editor::insertImageFile(const QString &path)
 {
     if (verbatim(currentKind()))
         return;
-    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(m_store.addFile(path)));
+    // (a camera's file goes in upright and no bigger than a document has use for: see photo.h)
+    QByteArray photo;
+    QString name;
+    const QString src = preparePhoto(path, &photo, &name) ? m_store.addNamed(photo, name) : m_store.addFile(path);
+    textCursor().insertText(QString(QChar::ObjectReplacementCharacter), figureFmt(src));
     ensureCursorVisible();
+}
+
+// The picture of the document's folder that is under the one `src` shows: for a drawn-on picture the photo
+// its layer names (marks: what the layer says is on it), for any other of that folder itself. "": it is not
+// of that folder.
+static QString photoUnder(const AssetStore &store, const QString &src, PhotoMarks *marks)
+{
+    if (!src.startsWith("asset:"))
+        return QString();
+    const QString name = src.mid(6);
+    QFile layer(store.path(layerName(name)));
+    if (isDrawnName(name) && layer.open(QIODevice::ReadOnly)) {
+        QString photo;
+        const PhotoMarks on = PhotoMarks::fromJson(layer.readAll(), &photo);
+        if (!photo.isEmpty() && QFileInfo(photo).fileName() == photo && QFile::exists(store.path(photo))) {
+            if (marks)
+                *marks = on;
+            return photo;
+        }
+    }
+    return name;        // (a drawn-on one whose layer is gone is a picture like any other)
+}
+
+bool Editor::pictureMarks(int pos, QImage *photo, PhotoMarks *marks) const
+{
+    const QTextCharFormat f = formatAt(pos);
+    if (f.objectType() != ObjFigure)
+        return false;
+    const QString src = f.stringProperty(PSrc);
+    PhotoMarks on;
+    const QString under = photoUnder(m_store, src, &on);
+    const QString path = under.isEmpty() ? m_store.resolve(src) : m_store.path(under);
+    const QImage image = path.isEmpty() ? QImage() : readUpright(path);
+    if (image.isNull())
+        return false;
+    *photo = image;
+    *marks = on;
+    return true;
+}
+
+bool Editor::setPictureMarks(int pos, const PhotoMarks &marks)
+{
+    QTextCharFormat f = formatAt(pos);
+    if (f.objectType() != ObjFigure)
+        return false;
+    const QString src = f.stringProperty(PSrc);
+    QString under = photoUnder(m_store, src, nullptr);
+    if (under.isEmpty()) {
+        // A picture that is somewhere else on this computer: the document gets a copy of its own to draw on.
+        const QString path = m_store.resolve(src);
+        if (path.isEmpty() || !QFileInfo(path).isFile())
+            return false;
+        under = m_store.addFile(path).mid(6);
+    }
+    QString now = "asset:" + under;
+    if (!marks.isEmpty()) {
+        // The layer, and the photo with the layer on it, under a name that is of what the layer says: the same
+        // marks on the same photo are the same two files, and any others are two more.
+        const QImage photo = readUpright(m_store.path(under));
+        if (photo.isNull())
+            return false;
+        const QImage flat = renderPhoto(photo, marks);
+        const QByteArray layer = marks.toJson(under);
+        const QString suffix = QFileInfo(under).suffix().toLower();
+        const bool jpg = (suffix == "jpg" || suffix == "jpeg") && !flat.hasAlphaChannel();
+        const QString stem = QFileInfo(under).completeBaseName() + ".drawn-"
+                             + QString::fromLatin1(QCryptographicHash::hash(layer, QCryptographicHash::Sha1).toHex().left(8));
+        const QString drawn = stem + (jpg ? ".jpg" : ".png"), folder = m_store.writeDir();
+        if (!QFile::exists(folder + "/" + drawn)) {
+            if (!flat.save(folder + "/" + drawn, jpg ? "JPG" : "PNG", jpg ? 92 : -1))
+                return false;
+            m_store.noteCreated(drawn);
+        }
+        if (!QFile::exists(folder + "/" + stem + ".json")) {
+            QSaveFile file(folder + "/" + stem + ".json");
+            if (!file.open(QIODevice::WriteOnly) || file.write(layer) < 0 || !file.commit())
+                return false;
+            m_store.noteCreated(stem + ".json");
+        }
+        now = "asset:" + drawn;
+    }
+    if (now == src)
+        return true;
+    f.setProperty(PSrc, now);
+    QTextCursor c(document());
+    c.setPosition(pos);
+    c.setPosition(pos + 1, QTextCursor::KeepAnchor);
+    c.setCharFormat(f);
+    return true;
+}
+
+void Editor::drawOnPicture(int pos)
+{
+    if (pos < 0) {
+        const QTextCursor selected = textCursor();
+        if (selected.selectionEnd() - selected.selectionStart() != 1)
+            return;
+        pos = selected.selectionStart();
+    }
+    QImage photo;
+    PhotoMarks marks;
+    if (!pictureMarks(pos, &photo, &marks)) {
+        if (formatAt(pos).objectType() == ObjFigure)
+            emit status(tr("That picture is not a file on this computer, so there is nothing here to draw on."));
+        return;
+    }
+    QTextCursor at(document());         // (a cell that prints while the window is open moves the picture along)
+    at.setPosition(pos);
+    PhotoDialog dialog(photo, marks, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (!setPictureMarks(at.position(), dialog.marks()))
+        emit status(tr("The picture could not be written into the document's folder."));
 }
 
 void Editor::insertImage(const QImage &image, const QString &alt, qreal pageShare)

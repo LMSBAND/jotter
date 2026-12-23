@@ -8,6 +8,8 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 
 ## What is new
 
+- [ ] **Photos**: **Insert > Photo** puts in one photo or several, each the right way up and at a size a document has use for
+- [ ] **Draw and write on a picture**: double-click any picture for a pen, an eraser and boxes of text. The photo itself stays as it was, and what is on it can be changed or taken off later
 - [ ] **A heckler in Claude's window**: tick **Heckler** under the conversation (View > Claude) and a small model says what it thinks of the work after each answer. It has no tools and can do nothing else; what it says is kept in `notes - sidelines.md` beside the document
 - [ ] **Thesaurus, definitions and rhymes**: right-click a word (or select one and right-click) for Definitions, Synonyms and Rhymes; **View > Thesaurus & Rhymes** (Shift+F7) keeps them down the right side, following the word at the cursor
 - [ ] **A PDF from the command line**: `jotter --pdf notes.md notes.pdf` makes the same PDF that File > Export as PDF does, with no window
@@ -655,6 +657,28 @@ Paste a picture from the clipboard, drop a file on the page, or **Insert > Pictu
 - [ ] **Copy Picture**, then paste it into another program
 
 A picture you put in is copied into the folder beside the document (`notes.assets/` for `notes.md`), so the document keeps it even when the original moves.
+
+## Photos
+
+**Insert > Photo** takes one photo or several, each onto a line of its own. A camera's file is made fit for a document on the way in: turned the right way up, where the camera only noted which way up it was held, and no bigger than 2560 pixels on its longer side, which is more than a page shows or prints. The camera's own file is not touched. A photo dropped on the page, or copied in the file manager and pasted, goes in the same way.
+
+- [ ] **Insert > Photo**, and pick a few from a camera or a phone
+- [ ] One taken with the phone held upright is upright here
+- [ ] In the folder beside the document the copies are a megabyte or so each, where the camera's were five or ten
+
+## Drawing and writing on a picture
+
+Double-click any picture (or right-click it: **Draw and Write on Picture**) and it opens to be drawn on.
+
+- [ ] **Pen**: pick a colour and a width and draw, with the mouse, a pen or a finger
+- [ ] **Eraser**: drag it across a line and that line goes, whole
+- [ ] **Add Text**: type what it says, drag it where it goes, pull its corner to make it bigger or smaller. With a text picked, a colour is its colour
+- [ ] **Undo** (Ctrl+Z) takes back one thing at a time; **Take Everything Off** takes all of it
+- [ ] **Done**: the picture in the document has it all on it, and Ctrl+Z in the document takes that back
+- [ ] Double-click it again: the lines are still lines and the words still words, to change or take away
+- [ ] Right-click it: **Take Off Drawing and Text** leaves the photo as it went in
+
+Nothing is done to the photo itself. What is on it is kept beside it in the document's folder as a layer (`beach.drawn-1c9f02ab.json` for `beach.jpg`), and the two are flattened into one picture (`beach.drawn-1c9f02ab.jpg`), which is what the Markdown refers to. So the file is still plain Markdown with an ordinary picture in it, and any other program shows what Jotter shows.
 
 ## Pictures a cell makes
 

@@ -16,6 +16,7 @@
 #include "render.h"
 #include "storyboard.h"
 #include "meme.h"
+#include "photo.h"
 #include "recall.h"
 #include "words.h"
 #include <QMovie>
@@ -44,6 +45,8 @@
 #include <QFile>
 #include <QFontInfo>
 #include <QFontDatabase>
+#include <QBuffer>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
@@ -5466,6 +5469,351 @@ static void test_made()
     CHECK(panel.findChild<QPushButton *>("claudeAfter")->isHidden());
 }
 
+// Photos: a camera's file goes in upright and at a size a document has use for; any picture of the document's is
+// drawn and written on in a layer of its own, kept beside it, with the two flattened into what the Markdown shows.
+static void test_photo()
+{
+    QTemporaryDir tmp;
+    const QString dir = tmp.path();
+    auto bytes = [](const QString &path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    auto reddish = [](QRgb c) { return qRed(c) > 170 && qGreen(c) < 90 && qBlue(c) < 100; };
+    auto yellowish = [](QRgb c) { return qRed(c) > 200 && qGreen(c) > 170 && qBlue(c) < 120; };
+    auto count = [](const QImage &image, const QRect &area, const std::function<bool(QRgb)> &is) {
+        int n = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x)
+                n += is(image.pixel(x, y));
+        return n;
+    };
+
+    // a camera's file: held on its side (the file says which way is up), and bigger than a document has use for
+    QImage shot(4000, 3000, QImage::Format_RGB32);
+    shot.fill(QColor(0, 150, 60));
+    QPainter(&shot).fillRect(2000, 0, 2000, 3000, QColor(20, 40, 200));
+    const QString camera = dir + "/IMG_0001.jpg";
+    // (as a camera says it: a note in the file, EXIF's orientation 6, "turn me a quarter clockwise to look at me")
+    auto heldSideways = [&](const QImage &image, const QString &path) {
+        QByteArray jpg;
+        QBuffer buffer(&jpg);
+        buffer.open(QIODevice::WriteOnly);
+        CHECK(image.save(&buffer, "JPG", 92));
+        const QByteArray note = QByteArray::fromHex("ffe10022" "457869660000" "4d4d002a00000008" "0001" "011200030000000100060000" "00000000");
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(jpg.left(2) + note + jpg.mid(2));
+    };
+    heldSideways(shot, camera);
+    CHECK(QImageReader(camera).transformation() == QImageIOHandler::TransformationRotate90);
+    CHECK_EQ(QImage(camera).size(), QSize(4000, 3000));     // as it lies in the file
+    const QImage upright = readUpright(camera);
+    CHECK_EQ(upright.size(), QSize(3000, 4000));
+    CHECK(upright.pixel(1500, 500) != upright.pixel(1500, 3500));       // the two halves, one above the other now
+    const QByteArray cameras = bytes(camera);
+    QByteArray made;
+    QString name;
+    CHECK(preparePhoto(camera, &made, &name));
+    CHECK_EQ(name, QString("IMG_0001.jpg"));
+    // ...small and upright, it goes in as the file it is; so does a picture that is no camera's, whatever its size
+    const QString small = dir + "/small.jpg", sideways = dir + "/sideways.jpg", wide = dir + "/wide.png", clear = dir + "/clear.png";
+    CHECK(shot.scaled(400, 300).save(small, "JPG", 90));
+    CHECK(!preparePhoto(small, &made, &name));
+    heldSideways(shot.scaled(400, 300), sideways);
+    CHECK(preparePhoto(sideways, &made, &name));
+    CHECK(shot.scaled(3000, 100).save(wide, "PNG"));
+    CHECK(!preparePhoto(wide, &made, &name));
+    QImage glass(300, 200, QImage::Format_ARGB32);
+    glass.fill(QColor(0, 150, 60, 120));
+    CHECK(glass.save(clear, "PNG"));
+
+    const QString doc = dir + "/notes.md", assets = dir + "/notes.assets";
+    QString drawnFirst, drawnSecond;
+    PhotoMarks marks, changed;
+    {
+        Typist t;
+        t.ed.loadMarkdown("Notes.\n", doc);
+        QTextCursor end(t.ed.document());
+        end.movePosition(QTextCursor::End);
+        t.ed.setTextCursor(end);
+        t.ed.paragraphBelow();
+        t.ed.insertImageFile(camera);
+        // in the document's folder: upright now with nothing said about turning, 2560 on its longer side; the camera's own file is as it was
+        CHECK_EQ(t.md(), QString("Notes.\n\n![](notes.assets/IMG_0001.jpg)\n"));
+        const QString photoFile = assets + "/IMG_0001.jpg";
+        CHECK(QImageReader(photoFile).transformation() == QImageIOHandler::TransformationNone);
+        const QImage kept(photoFile);
+        CHECK_EQ(kept.size(), QSize(1920, 2560));
+        auto near = [](QRgb a, QRgb b) { return qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b)) + qAbs(qBlue(a) - qBlue(b)) < 40; };
+        CHECK(near(kept.pixel(960, 320), upright.pixel(1500, 500)) && near(kept.pixel(960, 2240), upright.pixel(1500, 3500)));
+        CHECK(bytes(camera) == cameras);
+        const QByteArray original = bytes(photoFile);
+        t.ed.paragraphBelow();
+        t.ed.insertImageFile(small);
+        CHECK(bytes(assets + "/small.jpg") == bytes(small));
+        t.ed.paragraphBelow();
+        t.ed.insertImageFile(sideways);
+        CHECK_EQ(QImage(assets + "/sideways.jpg").size(), QSize(300, 400));     // turned, not made smaller
+        t.ed.paragraphBelow();
+        t.ed.insertImageFile(wide);
+        CHECK(bytes(assets + "/wide.png") == bytes(wide));
+
+        // drawn on and written on: the picture in the document is the photo with those on it, flattened
+        const int pos = t.ed.document()->find(QString(QChar::ObjectReplacementCharacter)).selectionStart();
+        QImage photo;
+        CHECK(t.ed.pictureMarks(pos, &photo, &marks));
+        CHECK(photo.size() == QSize(1920, 2560) && marks.isEmpty());
+        CHECK(!t.ed.pictureMarks(0, &photo, &marks));           // (text, not a picture)
+        PhotoStroke line;
+        line.colour = QColor("#e01b24");
+        line.width = 0.02;
+        line.points = {QPointF(0.2, 0.2), QPointF(0.5, 0.2), QPointF(0.8, 0.2)};
+        PhotoText words;
+        words.text = "LOOK HERE";
+        words.at = QPointF(0.5, 0.7);
+        words.size = 0.05;
+        words.colour = QColor("#f6d32d");
+        marks.strokes = {line};
+        marks.texts = {words};
+        CHECK(t.ed.setPictureMarks(pos, marks));
+        static const QRegularExpression drawnRx("!\\[\\]\\(notes\\.assets/(IMG_0001\\.drawn-[0-9a-f]{8}\\.jpg)\\)");
+        drawnFirst = drawnRx.match(t.md()).captured(1);
+        CHECK(!drawnFirst.isEmpty() && isDrawnName(drawnFirst) && !isDrawnName("IMG_0001.jpg"));
+        CHECK(t.md().startsWith("Notes.\n\n![](notes.assets/" + drawnFirst + ")\n\n![](notes.assets/small.jpg)\n"));    // plain Markdown, an ordinary picture
+        CHECK(QFile::exists(assets + "/" + drawnFirst) && QFile::exists(assets + "/" + layerName(drawnFirst)));
+        CHECK(bytes(photoFile) == original);                    // the photo itself: not a byte of it
+        const QImage flat(assets + "/" + drawnFirst);
+        CHECK_EQ(flat.size(), kept.size());
+        CHECK(reddish(flat.pixel(960, 512)) && !reddish(kept.pixel(960, 512)));
+        CHECK(count(flat, QRect(200, 480, 1500, 64), reddish) > 1100 * 40);
+        CHECK(count(flat, QRect(0, 1600, 1920, 400), yellowish) > 2000 && count(kept, kept.rect(), yellowish) == 0);
+        CHECK_EQ(count(flat, QRect(0, 800, 1920, 400), reddish) + count(flat, QRect(0, 800, 1920, 400), yellowish), 0);
+        CHECK(near(flat.pixel(960, 1000), kept.pixel(960, 1000)));
+        // the layer is beside it, saying what is on which photo
+        const QJsonObject layer = QJsonDocument::fromJson(bytes(assets + "/" + layerName(drawnFirst))).object();
+        CHECK_EQ(layer.value("photo").toString(), QString("IMG_0001.jpg"));
+        CHECK(layer.value("strokes").toArray().size() == 1 && layer.value("texts").toArray().size() == 1);
+        CHECK_EQ(layer.value("texts").toArray().first().toObject().value("text").toString(), QString("LOOK HERE"));
+        QSet<QString> names;
+        t.ed.toMarkdown(false, &names);                         // ...and the document's, with the photo under it
+        CHECK(names.contains(drawnFirst) && names.contains(layerName(drawnFirst)) && names.contains("IMG_0001.jpg"));
+
+        // opened again: the photo as it went in, and the strokes and words as strokes and words
+        PhotoMarks back;
+        QImage under;
+        CHECK(t.ed.pictureMarks(pos, &under, &back));
+        CHECK(under == photo);
+        CHECK(back == marks);
+        CHECK(back.texts.value(0).colour == QColor("#f6d32d") && back.strokes.value(0).points.size() == 3);
+        CHECK(t.ed.setPictureMarks(pos, marks));                // (nothing changed: the same two files, and no edit)
+        CHECK(t.md().contains(drawnFirst));
+        changed = marks;
+        changed.texts[0].text = "NOT THERE";
+        changed.texts[0].at = QPointF(0.5, 0.4);
+        changed.strokes.append(line);
+        changed.strokes[1].points = {QPointF(0.5, 0.9)};
+        CHECK(t.ed.setPictureMarks(pos, changed));
+        drawnSecond = drawnRx.match(t.md()).captured(1);
+        CHECK(!drawnSecond.isEmpty() && drawnSecond != drawnFirst);
+        const QImage again(assets + "/" + drawnSecond);
+        CHECK(count(again, QRect(0, 800, 1920, 400), yellowish) > 2000 && count(again, QRect(0, 1600, 1920, 400), yellowish) == 0);
+        CHECK(reddish(again.pixel(960, 2304)));                 // the dot
+        // Undo takes an edit back, and the one before it
+        t.ed.undoStep();
+        CHECK(t.md().contains(drawnFirst) && !t.md().contains(drawnSecond));
+        CHECK(t.ed.pictureMarks(pos, &under, &back) && back == marks);
+        t.ed.undoStep();
+        CHECK(t.md().startsWith("Notes.\n\n![](notes.assets/IMG_0001.jpg)\n"));
+        t.ed.redoStep();
+        t.ed.redoStep();
+        CHECK(t.md().contains(drawnSecond));
+
+        // saved: what is not used any more goes when the window closes; what is used stays, the photo with it
+        QString error;
+        CHECK(t.ed.save(doc, &error));
+        CHECK(t.ed.store().savedRefs.contains("IMG_0001.jpg") && t.ed.store().savedRefs.contains(layerName(drawnSecond)));
+        t.ed.store().tidy();
+        CHECK(!QFile::exists(assets + "/" + drawnFirst) && !QFile::exists(assets + "/" + layerName(drawnFirst)));
+        CHECK(QFile::exists(assets + "/" + drawnSecond) && QFile::exists(assets + "/" + layerName(drawnSecond)));
+        CHECK(bytes(photoFile) == original);
+    }
+    {
+        // another day: it is all still there to change, and goes along where the document is saved to
+        Typist t;
+        t.ed.loadMarkdown(QString::fromUtf8(bytes(doc)), doc);
+        CHECK(t.md().contains(drawnSecond));
+        const int pos = t.ed.document()->find(QString(QChar::ObjectReplacementCharacter)).selectionStart();
+        QImage photo;
+        PhotoMarks back;
+        CHECK(t.ed.pictureMarks(pos, &photo, &back));
+        CHECK(back == changed && photo.size() == QSize(1920, 2560));
+        QDir().mkpath(dir + "/moved");
+        CHECK(t.ed.save(dir + "/moved/copy.md"));
+        for (const QString &name : {drawnSecond, layerName(drawnSecond), QString("IMG_0001.jpg")})
+            CHECK(QFile::exists(dir + "/moved/copy.assets/" + name));
+        CHECK(t.ed.pictureMarks(pos, &photo, &back) && back == changed);
+        // taken off: the photo as it went in
+        CHECK(t.ed.setPictureMarks(pos, PhotoMarks()));
+        CHECK(t.md().startsWith("Notes.\n\n![](copy.assets/IMG_0001.jpg)\n"));
+        CHECK(t.ed.pictureMarks(pos, &photo, &back) && back.isEmpty());
+        t.ed.undoStep();
+        CHECK(t.md().contains(drawnSecond));
+
+        // a picture that is elsewhere on the computer is copied in to be drawn on; one that can be seen through stays a PNG
+        t.ed.loadMarkdown("![glass](" + clear + ")\n\n![far](https://nowhere.invalid/p.png)\n", dir + "/other.md");
+        QTextCursor found = t.ed.document()->find(QString(QChar::ObjectReplacementCharacter));
+        CHECK(t.ed.pictureMarks(found.selectionStart(), &photo, &back));
+        CHECK(photo.size() == QSize(300, 200) && back.isEmpty());
+        PhotoMarks dot;
+        dot.strokes.append(PhotoStroke());
+        dot.strokes[0].points = {QPointF(0.5, 0.5)};
+        dot.strokes[0].width = 0.1;
+        CHECK(t.ed.setPictureMarks(found.selectionStart(), dot));
+        static const QRegularExpression glassRx("!\\[glass\\]\\(other\\.assets/(clear\\.drawn-[0-9a-f]{8}\\.png)\\)");
+        const QString drawnGlass = glassRx.match(t.md()).captured(1);
+        CHECK(!drawnGlass.isEmpty());
+        const QImage through(dir + "/other.assets/" + drawnGlass);
+        CHECK(through.hasAlphaChannel() && qAlpha(through.pixel(5, 5)) < 255 && qAlpha(through.pixel(150, 100)) == 255);
+        CHECK(QFile::exists(dir + "/other.assets/clear.png") && bytes(clear) == bytes(dir + "/other.assets/clear.png"));
+        found = t.ed.document()->find(QString(QChar::ObjectReplacementCharacter), found);
+        CHECK(!found.isNull() && !t.ed.pictureMarks(found.selectionStart(), &photo, &back));       // on the web: nothing here to draw on
+        CHECK(!t.ed.setPictureMarks(found.selectionStart(), dot));
+        t.ed.document()->setModified(false);
+    }
+
+    // the window it is done in: a pen in a colour and a width, an eraser that takes out strokes, words in boxes, undo
+    {
+        const QImage photo = QImage(dir + "/notes.assets/IMG_0001.jpg");
+        PhotoDialog dialog(photo, PhotoMarks());
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        QCoreApplication::processEvents();
+        PhotoCanvas *canvas = dialog.canvas();
+        auto at = [&](qreal x, qreal y) {
+            const QRectF on = canvas->target();
+            return QPointF(on.left() + x * on.width(), on.top() + y * on.height()).toPoint();
+        };
+        auto mouse = [&](QEvent::Type type, const QPoint &pos) {
+            QMouseEvent event(type, pos, canvas->mapToGlobal(pos), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &event);
+        };
+        auto drag = [&](const QPoint &from, const QPoint &to) {
+            mouse(QEvent::MouseButtonPress, from);
+            for (int i = 1; i <= 10; ++i)
+                mouse(QEvent::MouseMove, from + (to - from) * i / 10);
+            mouse(QEvent::MouseButtonRelease, to);
+        };
+        auto press = [&](const char *name) { QTest::mouseClick(dialog.findChild<QAbstractButton *>(name), Qt::LeftButton); };
+        const QRectF on = canvas->target();
+        CHECK(on.width() > 200 && qAbs(on.width() * 2560 - on.height() * 1920) < 2560 * 2);    // the picture, in its shape
+        CHECK(canvas->tool() == PhotoCanvas::Pen && dialog.findChild<QAbstractButton *>("photoPen")->isChecked());
+        CHECK(!dialog.findChild<QAbstractButton *>("photoUndo")->isEnabled());
+
+        drag(at(0.2, 0.3), at(0.8, 0.3));
+        PhotoMarks now = dialog.marks();
+        CHECK_EQ(now.strokes.size(), 1);
+        CHECK(now.strokes.value(0).points.size() > 5 && now.strokes.value(0).colour == QColor("#e01b24"));
+        CHECK(qAbs(now.strokes[0].points.first().x() - 0.2) < 0.01 && qAbs(now.strokes[0].points.last().x() - 0.8) < 0.01
+              && qAbs(now.strokes[0].points.last().y() - 0.3) < 0.01);
+        press("photoColour-#3584e4");
+        press("photoWidth-2");
+        drag(at(0.2, 0.6), at(0.8, 0.6));
+        mouse(QEvent::MouseButtonPress, at(0.5, 0.85));         // put down and taken up: a dot
+        mouse(QEvent::MouseButtonRelease, at(0.5, 0.85));
+        now = dialog.marks();
+        CHECK_EQ(now.strokes.size(), 3);
+        CHECK(now.strokes[1].colour == QColor("#3584e4") && qFuzzyCompare(now.strokes[1].width, 0.012) && qFuzzyCompare(now.strokes[0].width, 0.006));
+        CHECK_EQ(now.strokes[2].points.size(), 1);
+        // the eraser, drawn across a stroke, takes it out whole; Undo puts it back, Redo takes it again
+        press("photoEraser");
+        drag(at(0.5, 0.2), at(0.5, 0.4));
+        now = dialog.marks();
+        CHECK_EQ(now.strokes.size(), 2);
+        CHECK(now.strokes[0].colour == QColor("#3584e4"));
+        drag(at(0.1, 0.45), at(0.9, 0.45));                     // (across nothing)
+        CHECK_EQ(dialog.marks().strokes.size(), 2);
+        press("photoUndo");
+        CHECK_EQ(dialog.marks().strokes.size(), 3);
+        press("photoRedo");
+        CHECK_EQ(dialog.marks().strokes.size(), 2);
+        QTest::keyClick(&dialog, Qt::Key_Z, Qt::ControlModifier);
+        CHECK_EQ(dialog.marks().strokes.size(), 3);
+
+        // a text: put on, said, sized, dragged where it goes, pulled bigger by its corner, coloured
+        auto *said = dialog.findChild<QLineEdit *>("photoWords");
+        auto *size = dialog.findChild<QSpinBox *>("photoSize");
+        CHECK(!said->isEnabled() && !size->isEnabled());
+        press("photoAdd");
+        CHECK(canvas->tool() == PhotoCanvas::Text && canvas->picked() == 0 && said->isEnabled());
+        CHECK_EQ(dialog.marks().texts.value(0).text, QString("Text"));
+        said->selectAll();
+        QTest::keyClicks(said, "look here");
+        CHECK_EQ(dialog.marks().texts.value(0).text, QString("look here"));
+        size->setValue(256);
+        CHECK(qFuzzyCompare(dialog.marks().texts.value(0).size, 0.1));
+        drag(canvas->textBox(0).center().toPoint(), at(0.3, 0.15));
+        now = dialog.marks();
+        CHECK(qAbs(now.texts[0].at.x() - 0.3) < 0.02 && qAbs(now.texts[0].at.y() - 0.15) < 0.02);
+        const QPoint corner = canvas->textBox(0).bottomRight().toPoint() + QPoint(5, 5);
+        drag(corner, corner + (corner - at(now.texts[0].at.x(), now.texts[0].at.y())));
+        CHECK(dialog.marks().texts[0].size > 0.19 && dialog.marks().texts[0].size < 0.21);     // twice as far from where it was put: twice the size
+        CHECK(size->value() > 440);
+        press("photoColour-#f6d32d");
+        CHECK(dialog.marks().texts[0].colour == QColor("#f6d32d"));
+        CHECK(dialog.marks().strokes.size() == 3);              // (the lines are as they were)
+        press("photoAdd");
+        CHECK(dialog.marks().texts.size() == 2 && canvas->picked() == 1);
+        mouse(QEvent::MouseButtonPress, canvas->textBox(0).center().toPoint());     // the other one, picked up by a click on it
+        mouse(QEvent::MouseButtonRelease, canvas->textBox(0).center().toPoint());
+        CHECK(canvas->picked() == 0 && said->text() == "look here");
+        press("photoRemove");
+        CHECK(dialog.marks().texts.size() == 1 && dialog.marks().texts[0].text == "Text" && canvas->picked() < 0);
+        press("photoUndo");
+        CHECK(dialog.marks().texts.size() == 2);
+        // with the pen in hand a text is not picked up: it is drawn over
+        press("photoPen");
+        drag(canvas->textBox(0).center().toPoint(), at(0.9, 0.9));
+        CHECK(dialog.marks().strokes.size() == 4 && dialog.marks().texts.size() == 2);
+        const QString shotTo = qEnvironmentVariable("JOTTER_PHOTO_SHOT");       // (to look at it: a picture of the window)
+        if (!shotTo.isEmpty()) {
+            dialog.setStyleSheet(chrome());
+            press("photoText");
+            QCoreApplication::processEvents();
+            dialog.grab().save(shotTo);
+            press("photoPen");
+        }
+        // everything off, and back
+        const PhotoMarks all = dialog.marks();
+        press("photoClear");
+        CHECK(dialog.marks().isEmpty() && dialog.marks().strokes.isEmpty());
+        press("photoUndo");
+        CHECK(dialog.marks() == all);
+        // what it hands back is what is on the picture
+        const QImage flat = renderPhoto(photo, dialog.marks());
+        CHECK(count(flat, flat.rect(), yellowish) > 2000);
+        CHECK(PhotoMarks::fromJson(all.toJson("IMG_0001.jpg")).texts.size() == 2);
+    }
+
+    // Insert > Photo: each on a line of its own
+    {
+        MainWindow w;
+        w.show();
+        w.open(dir + "/album.md");
+        bool listed = false;
+        for (QAction *a : w.findChildren<QAction *>())
+            listed = listed || a->text() == QString::fromUtf8("P&hoto\xE2\x80\xA6");
+        CHECK(listed);
+        w.insertPhotos({camera, dir + "/nothing.jpg", small});
+        auto *ed = w.findChild<Editor *>();
+        CHECK_EQ(ed->toMarkdown(), QString("![](album.assets/IMG_0001.jpg)\n\n![](album.assets/small.jpg)\n"));
+        CHECK_EQ(QImage(dir + "/album.assets/IMG_0001.jpg").size(), QSize(1920, 2560));
+        ed->document()->setModified(false);
+        w.close();
+    }
+}
+
 // The heckler in the corner of Claude's window: a run of Claude Code of its own with no tools, which is handed
 // the last of the conversation and says something about it; Jotter keeps what it says in a document on the side.
 // (Claude Code is a script here, as for test_claude: it keeps what it was started with, to be looked at.)
@@ -6787,6 +7135,7 @@ int main(int argc, char **argv)
         {"ideas", test_ideas},
         {"made", test_made},
         {"heckler", test_heckler},
+        {"photo", test_photo},
         {"frozen", test_frozen},
         {"pip", test_pip},
         {"r", test_r},

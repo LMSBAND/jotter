@@ -134,6 +134,24 @@ QString AssetStore::addFile(const QString &source)
     return "asset:" + name;
 }
 
+QString AssetStore::addNamed(const QByteArray &data, const QString &wanted)
+{
+    const QFileInfo fi(wanted);
+    QString name = fi.fileName();
+    QString dest = writeDir() + "/" + name;
+    if (QFile::exists(dest) && readAll(dest) != data) {     // same name, different picture
+        name = fi.completeBaseName() + "-" + sha1(data, 8) + (fi.suffix().isEmpty() ? "" : "." + fi.suffix());
+        dest = dir() + "/" + name;
+    }
+    if (!QFile::exists(dest)) {
+        QFile f(dest);
+        if (f.open(QIODevice::WriteOnly))
+            f.write(data);
+        m_created.insert(dest);
+    }
+    return "asset:" + name;
+}
+
 void AssetStore::noteCreated(const QString &name)
 {
     m_created.insert(dir() + "/" + name);

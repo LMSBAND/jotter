@@ -36,6 +36,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -575,6 +576,8 @@ void MainWindow::buildUi()
     add(insert, tr("Cl&aude Cell"), QString(), QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_A), [ed] { ed->insertCell(QString(), "claude"); });
     QAction *plot = add(insert, tr("&Plot"), "office-chart-line", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_P), [this] { insertPlot(); });
     QAction *picture = add(insert, tr("P&icture…"), "insert-image", QKeySequence(), [this] { insertPicture(); });
+    // One or several, from a camera or a phone: each upright and at a size a document has use for (photo.h).
+    add(insert, tr("P&hoto…"), "insert-image", QKeySequence(), [this] { insertPhoto(); });
     add(insert, tr("&Meme…"), "insert-image", QKeySequence(Qt::CTRL + Qt::ALT + Qt::Key_M), [this] { insertMeme(); });
     // A csv or a spreadsheet, read into a data frame by a cell (dropped on the page, a file does the same).
     add(insert, tr("&Data File…"), QString(), QKeySequence(), [this] {
@@ -2694,6 +2697,34 @@ void MainWindow::insertPicture()
         return;
     m_settings.setValue("pictureDir", QFileInfo(path).absolutePath());
     m_editor->insertImageFile(path);
+}
+
+// Insert > Photo: the photos picked, each on a line of its own (double-click one to draw and write on it).
+void MainWindow::insertPhoto()
+{
+    const QString pictures = m_settings.value("pictureDir", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).toString();
+    const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Insert Photo"), m_settings.value("photoDir", pictures).toString(),
+                                                            tr("Photos (*.jpg *.jpeg *.heic *.heif *.png *.webp *.tif *.tiff);;All files (*)"));
+    if (paths.isEmpty())
+        return;
+    m_settings.setValue("photoDir", QFileInfo(paths.first()).absolutePath());
+    insertPhotos(paths);
+}
+
+void MainWindow::insertPhotos(const QStringList &paths)
+{
+    bool first = true;
+    for (const QString &path : paths) {
+        if (QImageReader::imageFormat(path).isEmpty()) {
+            statusBar()->showMessage(tr("%1 is not a picture Jotter can read.").arg(QFileInfo(path).fileName()), 6000);
+            continue;
+        }
+        const Kind kind = m_editor->currentKind();
+        if (!first || kind == Code || kind == Output || kind == Raw)
+            m_editor->paragraphBelow();     // a line of its own; and in the text, not in a cell
+        m_editor->insertImageFile(path);
+        first = false;
+    }
 }
 
 QString MainWindow::sidelines()

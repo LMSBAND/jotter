@@ -43,6 +43,7 @@ public:
     void freshen();                     // read again what has changed in them, behind the window's back
     bool offerRecovery();               // after a crash: bring back the unsaved, untitled documents (false: there were none)
     void welcome(bool always);          // the welcome tour (data/welcome.md): once for each version, or whenever asked
+    void insertPhotos(const QStringList &paths);    // Insert > Photo, with the photos picked
     // Where Jotter keeps what the heckler in Claude's window said about this document (Heckler::sidePath),
     // begun if it is not there yet. "": the document has no file to keep it beside.
     QString sidelines();
@@ -108,6 +109,7 @@ private:
     void insertTable();
     void insertPlot();
     void insertMeme();
+    void insertPhoto();
     void openSidelines();
     void insertDatabase();
     void editEnvironment();

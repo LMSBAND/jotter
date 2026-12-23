@@ -33,6 +33,7 @@ public:
 
     QString addBytes(const QByteArray &data, const QString &prefix = "pasted", const QString &ext = ".png");
     QString addFile(const QString &path);
+    QString addNamed(const QByteArray &data, const QString &name);     // bytes, under that name (or one like it, if it is another picture's)
     void noteCreated(const QString &name);
 
     void saveTo(const QString &newPath, const QSet<QString> &referenced);

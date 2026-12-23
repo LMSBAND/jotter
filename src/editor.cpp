@@ -3,6 +3,7 @@
 #include "exporter.h"
 #include "markdown.h"
 #include "mathtex.h"
+#include "photo.h"
 #include "render.h"
 #include "storyboard.h"
 #include "words.h"
@@ -495,8 +496,13 @@ QString Editor::toMarkdown(bool absolute, QSet<QString> *assets) const
 {
     MarkdownWriter writer(document(), &m_store, absolute, frontMatter);
     const QString text = writer.text();
-    if (assets)
+    if (assets) {
         *assets = writer.assets;
+        // (a drawn-on picture's layer and the photo under it are the document's too: saved, moved and kept with it)
+        for (const QString &name : qAsConst(writer.assets))
+            for (const QString &with : photoCompanions(m_store, name))
+                assets->insert(with);
+    }
     return text;
 }
 
@@ -2253,6 +2259,8 @@ void Editor::mouseDoubleClickEvent(QMouseEvent *e)
             editValue();
         else if (type == ObjFold)
             toggleFold();
+        else if (type == ObjFigure)
+            drawOnPicture(pos);
         return;
     }
     QTextEdit::mouseDoubleClickEvent(e);
@@ -2425,6 +2433,11 @@ void Editor::contextMenuEvent(QContextMenuEvent *e)
         const QString alt = sel.stringProperty(PAlt);
         menu.addAction(tr("Copy Picture"), this, [picture] { QApplication::clipboard()->setImage(picture); })->setEnabled(!picture.isNull());
         menu.addAction(tr("Save Picture As…"), this, [this, picture, alt] { savePicture(this, picture, alt); })->setEnabled(!picture.isNull());
+        // Drawn and written on, in a layer of its own over the picture (photo.h): to do, to change, to take off.
+        menu.addAction(tr("Draw and Write on Picture…"), this, [this, pos] { drawOnPicture(pos); })->setEnabled(!picture.isNull());
+        const QString src = sel.stringProperty(PSrc);
+        menu.addAction(tr("Take Off Drawing and Text"), this, [this, pos] { setPictureMarks(pos, PhotoMarks()); })
+            ->setEnabled(src.startsWith("asset:") && isDrawnName(src.mid(6)));
     } else if (sel.objectType() == ObjMath) {
         menu.addSeparator();
         menu.addAction(tr("Edit Formula…"), this, [this] { editMath(); });
