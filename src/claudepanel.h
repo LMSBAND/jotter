@@ -14,7 +14,6 @@
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
-class QVBoxLayout;
 
 namespace jot {
 
@@ -42,9 +41,10 @@ public:
     // not asked: the note is back where it was typed.
     void later(const QString &text);
     QString waiting() const { return m_later; }
-    // A file Claude made that is not for the document (Kernel::claudeMade): a bubble of its own in the window,
-    // a picture as itself, with Save (a copy, where the user says: `to` given, there and nobody is asked) and
-    // Remove. Either way the bubble goes, and the file with it.
+    // A file Claude made that is not for the document (Kernel::claudeMade): a bubble that is a window of its
+    // own, pulled to any size, a picture as itself and as big as the bubble has room for, with Save (a copy,
+    // where the user says: `to` given, there and nobody is asked) and Remove. Either way the bubble goes, and
+    // the file with it.
     void showMade(const QString &folder);
     QStringList made() const;                   // the files that have a bubble now
     bool keep(const QString &file, const QString &to = QString());
@@ -66,8 +66,6 @@ private:
     QLabel *m_doing = nullptr;
     QPushButton *m_send = nullptr, *m_after = nullptr;
     QLabel *m_waiting = nullptr;                // the note that waits, a line
-    QWidget *m_bubbles = nullptr;               // what Claude made, a bubble each
-    QVBoxLayout *m_bubbleColumn = nullptr;
     QString m_before, m_asked, m_session;       // the turns that are over; what is being answered; which conversation
     QString m_later, m_cwd;                     // what is asked when this is answered; the document's folder
     bool m_stopped = false;

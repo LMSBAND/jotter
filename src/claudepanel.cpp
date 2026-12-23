@@ -52,18 +52,11 @@ ClaudePanel::ClaudePanel(QWidget *parent) : QWidget(parent)
     m_waiting->setTextFormat(Qt::PlainText);
     m_waiting->setEnabled(false);
     m_waiting->hide();
-    m_bubbles = new QWidget(this);
-    m_bubbles->setObjectName("claudeMade");
-    m_bubbleColumn = new QVBoxLayout(m_bubbles);
-    m_bubbleColumn->setContentsMargins(0, 0, 0, 0);
-    m_bubbleColumn->setSpacing(6);
-    m_bubbles->hide();
     auto *row = new QHBoxLayout;
     row->addWidget(m_doing, 1);
     row->addWidget(m_after);
     row->addWidget(m_send);
     column->addWidget(m_log, 1);
-    column->addWidget(m_bubbles);
     column->addWidget(m_waiting);
     column->addWidget(m_ask);
     column->addLayout(row);
@@ -80,6 +73,14 @@ bool ClaudePanel::eventFilter(QObject *watched, QEvent *event)
             send();
             return true;
         }
+    }
+    if (event->type() == QEvent::Resize && watched->objectName() == "claudeBubblePicture") {
+        // a bubble was pulled to another size: its picture is as big as there is room for
+        auto *picture = static_cast<QLabel *>(watched);
+        const QImage full = picture->property("full").value<QImage>();
+        const QSize room = full.size().scaled(picture->size(), Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+        if (!full.isNull() && picture->pixmap(Qt::ReturnByValue).size() != room)
+            picture->setPixmap(QPixmap::fromImage(full.scaled(room, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -169,7 +170,7 @@ static QString sizeSaid(qint64 bytes)
 QStringList ClaudePanel::made() const
 {
     QStringList files;
-    for (const QFrame *bubble : m_bubbles->findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly))
+    for (const QFrame *bubble : findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly))
         files << bubble->property("file").toString();
     return files;
 }
@@ -184,27 +185,39 @@ void ClaudePanel::showMade(const QString &folder)
         const QString path = file.absoluteFilePath();
         if (have.contains(path))
             continue;
-        auto *bubble = new QFrame(m_bubbles);
+        // a window of its own, of any size: it goes by Save or Remove, so it has no button that closes it
+        auto *bubble = new QFrame(this, Qt::Tool | Qt::CustomizeWindowHint | Qt::WindowTitleHint);
         bubble->setObjectName("claudeBubble");
         bubble->setProperty("file", path);
-        bubble->setStyleSheet("QFrame#claudeBubble { border: 1px solid palette(mid); border-radius: 14px; background: palette(base); }");
-        auto *across = new QHBoxLayout(bubble);
-        across->setContentsMargins(10, 8, 10, 8);
-        across->setSpacing(10);
-        // a picture as itself, small
+        bubble->setWindowTitle(file.fileName());
+        auto *column = new QVBoxLayout(bubble);
+        column->setContentsMargins(10, 10, 10, 8);
+        column->setSpacing(8);
+        // a picture as itself, as big as the bubble has room for
         QImageReader reader(path);
         reader.setAutoTransform(true);
         const QSize full = reader.size();
+        QSize first;
         if (reader.canRead() && full.isValid()) {
-            reader.setScaledSize(full.scaled(QSize(120, 90), Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
-            const QImage small = reader.read();
-            if (!small.isNull()) {
+            if (full.width() > 2400 || full.height() > 2400)        // (what is kept to draw it from)
+                reader.setScaledSize(full.scaled(QSize(2400, 2400), Qt::KeepAspectRatio));
+            const QImage image = reader.read();
+            if (!image.isNull()) {
+                first = image.size().width() > 560 || image.size().height() > 420
+                            ? image.size().scaled(QSize(560, 420), Qt::KeepAspectRatio) : image.size();
                 auto *picture = new QLabel(bubble);
                 picture->setObjectName("claudeBubblePicture");
-                picture->setPixmap(QPixmap::fromImage(small));
-                across->addWidget(picture);
+                picture->setProperty("full", image);
+                picture->setAlignment(Qt::AlignCenter);
+                picture->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+                picture->setMinimumSize(60, 40);
+                picture->setPixmap(QPixmap::fromImage(image.scaled(first, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
+                picture->installEventFilter(this);
+                column->addWidget(picture, 1);
             }
         }
+        auto *across = new QHBoxLayout;
+        across->setSpacing(10);
         auto *name = new QLabel(bubble);
         name->setObjectName("claudeBubbleName");
         name->setTextFormat(Qt::PlainText);
@@ -218,11 +231,16 @@ void ClaudePanel::showMade(const QString &folder)
         gone->setObjectName("claudeBubbleRemove");
         across->addWidget(save);
         across->addWidget(gone);
+        column->addLayout(across);
         connect(save, &QPushButton::clicked, this, [this, path] { keep(path); });
         connect(gone, &QPushButton::clicked, this, [this, path] { remove(path); });
-        m_bubbleColumn->addWidget(bubble);
+        const int row = qMax(name->sizeHint().height(), save->sizeHint().height());
+        if (first.isValid())
+            bubble->resize(qMax(first.width(), 320) + 20, first.height() + row + 26);
+        else
+            bubble->resize(360, row + 18);
+        bubble->show();
     }
-    m_bubbles->setVisible(!made().isEmpty());
 }
 
 bool ClaudePanel::keep(const QString &file, const QString &to)
@@ -252,7 +270,7 @@ bool ClaudePanel::keep(const QString &file, const QString &to)
 
 void ClaudePanel::remove(const QString &file)
 {
-    for (QFrame *bubble : m_bubbles->findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly)) {
+    for (QFrame *bubble : findChildren<QFrame *>("claudeBubble", Qt::FindDirectChildrenOnly)) {
         if (bubble->property("file").toString() != file)
             continue;
         QFile::remove(file);
@@ -260,7 +278,6 @@ void ClaudePanel::remove(const QString &file)
         bubble->hide();
         bubble->deleteLater();
     }
-    m_bubbles->setVisible(!made().isEmpty());
 }
 
 void ClaudePanel::forget()

@@ -5393,7 +5393,7 @@ static void test_ideas()
     CHECK_EQ(all.value(1), QString::fromUtf8("2026-12-22 16:10 \u00b7 giglog \u00b7 No wish"));
 }
 
-// What Claude made that is not for the document: a bubble each in its window, saved or removed from there.
+// What Claude made that is not for the document: a bubble each, a window of its own, saved or removed from there.
 static void test_made()
 {
     QTemporaryDir tmp;
@@ -5410,12 +5410,9 @@ static void test_made()
     ClaudePanel panel;
     panel.resize(460, 560);
     CHECK(panel.made().isEmpty());
-    QWidget *bubbles = panel.findChild<QWidget *>("claudeMade");
-    CHECK(bubbles && bubbles->isHidden());
     panel.showMade(QString());                  // (Claude was never asked from here: there is no folder)
     panel.showMade(made);
     CHECK_EQ(panel.made().size(), 2);
-    CHECK(!bubbles->isHidden());
     panel.showMade(made);                       // shown again (the next answer): each has its one bubble still
     CHECK_EQ(panel.made().size(), 2);
     const QList<QFrame *> frames = panel.findChildren<QFrame *>("claudeBubble");
@@ -5425,9 +5422,19 @@ static void test_made()
         const bool jpg = frame->property("file").toString().endsWith("sky.jpg");
         QLabel *shown = frame->findChild<QLabel *>("claudeBubblePicture");
         pictures += shown != nullptr;
-        CHECK_EQ(shown != nullptr, jpg);        // a picture as itself, small; a table by its name
-        if (shown)
-            CHECK_EQ(shown->pixmap(Qt::ReturnByValue).size(), QSize(120, 75));
+        CHECK_EQ(shown != nullptr, jpg);        // a picture as itself; a table by its name
+        CHECK(frame->isWindow() && !frame->isHidden());         // detached: a window of its own
+        CHECK_EQ(frame->windowTitle(), QString(jpg ? "sky.jpg" : "takes.csv"));
+        if (shown) {
+            CHECK_EQ(shown->pixmap(Qt::ReturnByValue).size(), QSize(320, 200));
+            frame->resize(frame->width() + 320, frame->height() + 200);     // pulled bigger: so is the picture, in its shape
+            QCoreApplication::processEvents();
+            const QSize now = shown->pixmap(Qt::ReturnByValue).size();
+            CHECK(now.width() > 500 && qAbs(now.width() * 200 - now.height() * 320) <= 320);
+            frame->resize(200, 160);                                        // and smaller
+            QCoreApplication::processEvents();
+            CHECK(shown->pixmap(Qt::ReturnByValue).width() < 320);
+        }
         const QString name = frame->findChild<QLabel *>("claudeBubbleName")->text();
         CHECK(name.startsWith(jpg ? "sky.jpg\n320 \u00d7 200, " : "takes.csv\n"));
         CHECK(frame->findChild<QPushButton *>("claudeBubbleSave") && frame->findChild<QPushButton *>("claudeBubbleRemove"));
@@ -5451,7 +5458,6 @@ static void test_made()
     QTest::mouseClick(panel.findChild<QFrame *>("claudeBubble")->findChild<QPushButton *>("claudeBubbleRemove"), Qt::LeftButton);
     CHECK(panel.made().isEmpty());
     CHECK(!QFile::exists(made + "/takes.csv"));
-    CHECK(bubbles->isHidden());
     // a note for when it is done is only for while it works
     panel.later("then the other one");
     CHECK(panel.waiting().isEmpty());
