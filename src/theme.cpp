@@ -120,6 +120,10 @@ QDockWidget { color: #FFFF00; font-family: "%1"; font-weight: bold; }
 QDockWidget::title { background: #008080; padding: 6px 8px; border-bottom: 2px solid #00FFFF; }
 QDockWidget > QWidget { background: #1a1a2e; color: #00FFFF; font-family: "%1"; }
 QDockWidget QLabel { background: transparent; color: #00FFFF; font-family: "%1"; }
+QDockWidget QCheckBox { background: transparent; color: #00FFFF; font-family: "%1"; }
+QDockWidget QFrame#claudeHeckler { border-top: 2px solid #008080; }
+QDockWidget QLabel#hecklerSaid { color: #FFFF00; font-style: italic; }
+QDockWidget QLabel#hecklerSaid:disabled { color: #808080; }
 QDockWidget QAbstractItemView, QDialog QAbstractItemView { background: #1a1a2e; color: #00FFFF; border: none; font-family: "%1";
            selection-background-color: #FF00FF; selection-color: #FFFFFF; }
 QHeaderView::section { background: #008080; color: #FFFFFF; border: 1px solid #16213e; padding: 4px; font-family: "%1"; font-weight: bold; }

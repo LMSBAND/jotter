@@ -1290,6 +1290,40 @@ QString claudeProgram()
                                                      "/usr/local/bin", "/opt/homebrew/bin"});
 }
 
+QProcess *groupProcess(QObject *parent)
+{
+    return new GroupProcess(parent);
+}
+
+void adoptGroup(QProcess *process)
+{
+    if (auto *group = dynamic_cast<GroupProcess *>(process))
+        group->adopt();
+}
+
+void stopGroup(QProcess *process)
+{
+    stopTree(process);
+}
+
+// Claude Code is a program for node, which has to be found too.
+void claudeEnvironment(QProcessEnvironment &env, const QString &program)
+{
+#ifndef Q_OS_WIN
+    const QString home = QDir::homePath();
+    QStringList path = env.value("PATH").split(':', Qt::SkipEmptyParts);
+    for (const QString &dir : {QFileInfo(program).absolutePath(), home + "/.npm-global/bin", home + "/.local/bin",
+                               QStringLiteral("/usr/local/bin"), QStringLiteral("/opt/homebrew/bin")}) {
+        if (!path.contains(dir))
+            path.append(dir);
+    }
+    env.insert("PATH", path.join(':'));
+#else
+    Q_UNUSED(env);
+    Q_UNUSED(program);
+#endif
+}
+
 // Where `jotter` is this program, to be put on Claude's PATH: `jotter --seen`
 // is how it asks what Jotter has seen before. The program's own folder, or
 // where it goes by another name (an AppImage, a Mac bundle) one with a link
@@ -1430,19 +1464,7 @@ void Kernel::runClaude(Job *job)
     m_once = p;
     p->setWorkingDirectory(job->cwd);
     QProcessEnvironment env = cellEnvironment(QProcessEnvironment::systemEnvironment());
-#ifndef Q_OS_WIN
-    {
-        // Claude Code is a program for node, which has to be found too.
-        const QString home = QDir::homePath();
-        QStringList path = env.value("PATH").split(':', Qt::SkipEmptyParts);
-        for (const QString &dir : {QFileInfo(program).absolutePath(), home + "/.npm-global/bin", home + "/.local/bin",
-                                   QStringLiteral("/usr/local/bin"), QStringLiteral("/opt/homebrew/bin")}) {
-            if (!path.contains(dir))
-                path.append(dir);
-        }
-        env.insert("PATH", path.join(':'));
-    }
-#endif
+    claudeEnvironment(env, program);
     if (!jotter.isEmpty())
         env.insert("PATH", jotter + QDir::listSeparator() + env.value("PATH"));     // first: this Jotter, not another that is about
     if (!cells.isEmpty())

@@ -344,6 +344,7 @@ Opening a document never runs anything; outputs are stored in the file.
 | `src/kernel.*`, `data/kernel_worker.py` | running cells; the Python session |
 | `src/askpass.*` | Jotter as the askpass program of a cell's ssh, git and sudo -A |
 | `src/meme.*`, `data/meme_worker.py` | Insert > Meme: the words drawn on, the templates fetched |
+| `src/claudepanel.*`, `src/heckler.*` | Claude in a window of its own; the heckler in its corner, which has no tools, and its sidelines |
 | `src/mathtex.*`, `data/mathtext_worker.py` | formulas to images: LaTeX, or matplotlib where there is none |
 | `src/exporter.*`, `src/pdfhelper.cpp` | HTML and PDF export |
 | `src/mainwindow.*` | window, menus, files, crash recovery |

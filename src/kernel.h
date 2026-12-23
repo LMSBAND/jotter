@@ -31,7 +31,8 @@ QString defaultPython();
 QString bundledPython();            // "" unless Jotter was packaged with one
 QString rProgram();                 // the Rscript that R cells run with: Jotter's own if it was packaged with one, else the machine's ("": none)
 QString claudeProgram();            // Claude Code, which claude cells are put to ("": it is not installed on this machine)
-void rEnvironment(QProcessEnvironment &env);    // ...and what it needs to be told
+void claudeEnvironment(QProcessEnvironment &env, const QString &program);   // ...and where the node it is a program for is found
+void rEnvironment(QProcessEnvironment &env);    // what R needs to be told
 QProcessEnvironment pythonEnvironment(const QString &python);
 // Where `pip install` in a cell puts a library, for this Python: a folder of
 // Jotter's own that every cell's Python looks in ("" on Windows, where the
@@ -40,6 +41,11 @@ QString librariesDir(const QString &python);
 // pip, putting a newer version into such a folder, leaves the record of the
 // older one beside the new one's: only the newest of each library's is kept.
 void tidyLibraries(const QString &dir);
+// A process that can be stopped together with everything it started (GroupProcess, in kernel.cpp): made,
+// then adopted right after it is started, and stopped as a whole.
+QProcess *groupProcess(QObject *parent);
+void adoptGroup(QProcess *process);
+void stopGroup(QProcess *process);
 // Helper scripts ship inside the binary; this gives one a file name.
 QString scriptPath(const QString &name);
 

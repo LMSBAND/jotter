@@ -8,6 +8,7 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 
 ## What is new
 
+- [ ] **A heckler in Claude's window**: tick **Heckler** under the conversation (View > Claude) and a small model says what it thinks of the work after each answer. It has no tools and can do nothing else; what it says is kept in `notes - sidelines.md` beside the document
 - [ ] **Thesaurus, definitions and rhymes**: right-click a word (or select one and right-click) for Definitions, Synonyms and Rhymes; **View > Thesaurus & Rhymes** (Shift+F7) keeps them down the right side, following the word at the cursor
 - [ ] **A PDF from the command line**: `jotter --pdf notes.md notes.pdf` makes the same PDF that File > Export as PDF does, with no window
 - [ ] **View > Colours**: the LMS colours around the page, or Black and White, Autumn, Halloween, Winter Solstice, Summer Solstice
@@ -434,6 +435,18 @@ What is in this folder? Two sentences.
 - [ ] Clear Output ends the conversation; another claude cell is another one
 
 What Claude may do without asking is set in **Cell > Claude Cells**: look only, change files, or decide for itself what is safe. That is your choice on this computer; a document cannot make it for you. Run All leaves claude cells alone.
+
+## The heckler
+
+**View > Claude** (Ctrl+Shift+A) is Claude in a window of its own beside the document: what is asked and said stays there, and the document gets what Claude puts in it. Under the conversation there is a box to tick, **Heckler**. Ticked, a small model watches from the corner and says something short about the work after each answer: what was just done, what looks off, what was forgotten. It is off until you tick it, because each remark is a run of your own Claude Code. Haiku is the small quick one; Sonnet has more to say and costs more.
+
+- [ ] Open the Claude window, tick **Heckler** and ask Claude for something: when Claude has answered, the heckler has its say in the strip under the conversation, not in it
+- [ ] Ask again while it is still thinking: Claude does not wait for it
+- [ ] **Sidelines** opens `notes - sidelines.md`, beside `notes.md`: every remark with its date, and whatever it thought worth keeping. **F5** in that window shows what was added since it was opened
+- [ ] Ask something in a claude cell: that is heckled too
+- [ ] Untick it: it is stopped where it is, and is not run again
+
+It cannot do anything but talk. It is run with no tools, none of your settings or connected services, in an empty folder of its own, and is told nothing of the page. Jotter hands it the last of the conversation as text, stops it if Claude Code says it was given a tool, and writes its words into the sidelines itself, as plain words: nothing it says can be a cell.
 
 ## Seen Before
 

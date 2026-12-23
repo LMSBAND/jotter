@@ -818,6 +818,17 @@ void MainWindow::buildUi()
         m_claudePanel->ask(text, store.docPath, store.docPath.isEmpty() ? QDir::homePath() : store.docDir(), store.writeDir());
     });
     connect(m_claudePanel, &ClaudePanel::done, this, [this] { m_editor->askingOutside(false); });
+    // The heckler in that window's corner (heckler.h): off until it is turned on there, and remembered. It
+    // hears what a claude cell of the document is asked and answers as well.
+    m_claudePanel->setHeckler(m_settings.value("heckler", false).toBool(), m_settings.value("hecklerModel", "haiku").toString());
+    connect(m_claudePanel, &ClaudePanel::hecklerChanged, this, [this](bool on, const QString &model) {
+        m_settings.setValue("heckler", on);
+        m_settings.setValue("hecklerModel", model);
+    });
+    connect(m_editor, &Editor::answered, m_claudePanel, [this](const QString &asked, const QVector<Kernel::Item> &items) {
+        m_claudePanel->heard(asked, items, m_editor->store().docPath);
+    });
+    connect(m_claudePanel, &ClaudePanel::sidelinesWanted, this, [this] { openSidelines(); });
     // What the curiosity searches of the repos wrote since it was last shown (~/curiosity/curiosity.md,
     // or the file "ideas" in the settings names): listed in Claude's window as Jotter starts.
     if (!QStandardPaths::isTestModeEnabled())
@@ -2683,6 +2694,23 @@ void MainWindow::insertPicture()
         return;
     m_settings.setValue("pictureDir", QFileInfo(path).absolutePath());
     m_editor->insertImageFile(path);
+}
+
+QString MainWindow::sidelines()
+{
+    const QString path = Heckler::sidePath(m_path);
+    return Heckler::begin(path, m_path) ? path : QString();
+}
+
+// In a window of its own, as any document is (the one that has it open comes forward).
+void MainWindow::openSidelines()
+{
+    const QString path = sidelines();
+    if (path.isEmpty()) {
+        statusBar()->showMessage(tr("The sidelines are kept beside the document, and this one has no file yet."), 6000);
+        return;
+    }
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), {path});
 }
 
 // Insert > Meme: a picture with words on it (see meme.h), as a picture of the document's.

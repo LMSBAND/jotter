@@ -184,6 +184,7 @@ signals:
     void status(const QString &message);
     void cellsChanged();                    // something started or stopped running
     void asked();                           // a claude cell was sent: the window saves, so Claude reads the document as it is
+    void answered(const QString &asked, const QVector<Kernel::Item> &items);    // ...and was answered (not: stopped)
     void faceChanged();                     // the document's text face is another one now, or it became a script (or no longer is)
     void zoomRequested(int steps);          // Ctrl+wheel
     void filesDropped(const QStringList &paths);    // Markdown/text files dropped or pasted onto the page

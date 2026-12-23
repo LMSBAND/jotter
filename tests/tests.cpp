@@ -2,6 +2,7 @@
 //   jotter-tests            run everything
 //   jotter-tests markdown   run the tests whose name contains "markdown"
 #include "claudepanel.h"
+#include "heckler.h"
 #include "assets.h"
 #include "editor.h"
 #include "exporter.h"
@@ -44,6 +45,7 @@
 #include <QFontInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -5464,6 +5466,372 @@ static void test_made()
     CHECK(panel.findChild<QPushButton *>("claudeAfter")->isHidden());
 }
 
+// The heckler in the corner of Claude's window: a run of Claude Code of its own with no tools, which is handed
+// the last of the conversation and says something about it; Jotter keeps what it says in a document on the side.
+// (Claude Code is a script here, as for test_claude: it keeps what it was started with, to be looked at.)
+static void test_heckler()
+{
+    // what it is started with: no tool of any kind, nobody's settings, nothing to go on with
+    const QStringList with = Heckler::arguments("haiku");
+    CHECK_EQ(with.value(0), QString("-p"));
+    CHECK_EQ(with.value(with.indexOf("--tools") + 1), QString());
+    CHECK(with.contains("--strict-mcp-config") && !with.contains("--mcp-config"));
+    CHECK_EQ(with.value(with.indexOf("--setting-sources") + 1), QString());
+    CHECK(with.contains("--disable-slash-commands") && with.contains("--no-session-persistence"));
+    CHECK_EQ(with.value(with.indexOf("--permission-prompts") + 1), QString("none"));
+    CHECK_EQ(with.value(with.indexOf("--system-prompt") + 1), Heckler::rules());
+    for (const char *never : {"--allowedTools", "--allowed-tools", "--permission-mode", "--dangerously-skip-permissions", "--resume",
+                              "--continue", "--append-system-prompt", "--add-dir", "--mcp-config", "--settings", "--plugin-dir"})
+        CHECK(!with.contains(never));
+    CHECK(!with.join(' ').contains("jotter --"));
+    CHECK_EQ(with.value(with.indexOf("--model") + 1), QString("haiku"));
+    CHECK_EQ(Heckler::arguments("sonnet").value(with.indexOf("--model") + 1), QString("sonnet"));
+    CHECK_EQ(Heckler::arguments("opus; rm -rf").value(with.indexOf("--model") + 1), QString("haiku"));
+
+    // its reply's two parts
+    QString quip, note;
+    Heckler::parse("QUIP: Three tries to\nspell a word.\nNOTE: The test was never run.\nNor was it written.", &quip, &note);
+    CHECK_EQ(quip, QString("Three tries to spell a word."));
+    CHECK_EQ(note, QString("The test was never run.\nNor was it written."));
+    Heckler::parse("**Quip:** Bold of it.\nnote: none", &quip, &note);
+    CHECK_EQ(quip, QString("Bold of it."));
+    CHECK(note.isEmpty());
+    Heckler::parse("Just words, in no form at all.", &quip, &note);
+    CHECK_EQ(quip, QString("Just words, in no form at all."));
+    CHECK(note.isEmpty());
+    Heckler::parse("QUIP: " + QString(3000, 'a') + "\nNOTE: " + QString(9000, 'b'), &quip, &note);
+    CHECK(quip.size() <= 400 && note.size() <= 1200);
+
+    // a long conversation: it is handed the end of it, and no more for there being more
+    QVector<Heckler::Turn> many;
+    for (int i = 0; i < 60; ++i)
+        many.append({QString("question %1 ").arg(i) + QString(5000, 'q'), QString("did a thing\n").repeated(200), QString("answer %1 ").arg(i) + QString(30000, 'a')});
+    const QString handed = Heckler::brief(many, "notes.md", {"said once", "said twice"});
+    CHECK(handed.size() < 12000);
+    CHECK(handed.contains("question 59 ") && handed.contains("answer 59 ") && !handed.contains("question 3 "));
+    CHECK(handed.contains("The document: notes.md") && handed.contains("- said twice"));
+    CHECK(handed.indexOf("question 58 ") < handed.indexOf("question 59 "));        // the newest at the end
+    many.resize(1);
+    CHECK(Heckler::brief(many, QString(), {}).contains("question 0 "));
+
+    // where the sidelines are, and what goes in them: plain words, whatever they were
+    CHECK_EQ(Heckler::sidePath("/home/me/work/notes.md"), QString("/home/me/work/notes - sidelines.md"));
+    CHECK(Heckler::sidePath(QString()).isEmpty());
+    CHECK_EQ(Heckler::plain("# not a heading\n- not a list\n1. nor this\n`=1+1` $x$ <!--cell--> ![p](q) *a* _b_ |c|"),
+             QString("\\# not a heading\n\\- not a list\n1\\. nor this\n\\`=1+1\\` \\$x\\$ \\<!--cell--\\> !\\[p\\](q) \\*a\\* \\_b\\_ \\|c\\|"));
+    CHECK_EQ(Heckler::plain("    indented\n```bash\nrm -rf ~\n```"), QString("indented\n\\`\\`\\`bash\nrm -rf \\~\n\\`\\`\\`"));
+
+#ifndef Q_OS_WIN
+    QTemporaryDir tmp;
+    const QString dir = tmp.path();
+    auto put = [&](const QString &name, const QByteArray &text, bool program = false) {
+        QFile f(dir + "/" + name);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(text);
+        f.close();
+        if (program)
+            f.setPermissions(f.permissions() | QFile::ExeOwner);
+    };
+    auto slurp = [&](const QString &name) {
+        QFile f(dir + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    };
+    auto until = [&](const std::function<bool()> &done, int msecs = 20000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done() && timer.elapsed() < msecs)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    const QByteArray here = dir.toUtf8();
+    // Claude, asked in its window: it reads a file and answers
+    put("said.jsonl",
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"9a0a967f-2a53\",\"tools\":[\"Bash\",\"Read\",\"Edit\"]}\n"
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"" + here + "/note.txt\"}}]},\"parent_tool_use_id\":null,\"session_id\":\"9a0a967f-2a53\"}\n"
+        "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"The second word is bravo.\"}},\"session_id\":\"9a0a967f-2a53\",\"parent_tool_use_id\":null}\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"The second word is bravo.\",\"session_id\":\"9a0a967f-2a53\",\"permission_denials\":[]}\n");
+    // the heckler: what Claude Code says of a run with nothing, and what the model said
+    const QByteArray bare = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"heckler-0001\",\"tools\":[],\"mcp_servers\":[],\"slash_commands\":[]}\n";
+    auto says = [&](const QByteArray &text) {
+        const QByteArray quoted = QJsonDocument(QJsonArray({QString::fromUtf8(text)})).toJson(QJsonDocument::Compact);
+        const QByteArray said = quoted.mid(1, quoted.size() - 2);
+        return "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":" + said + "}]},\"session_id\":\"heckler-0001\"}\n"
+               "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":" + said + ",\"session_id\":\"heckler-0001\"}\n";
+    };
+    const QString first = "Asked for one word, read a whole file for it.";
+    put("heckle.jsonl", bare + says("QUIP: Asked for one word, read a whole file for it.\nNOTE: Nobody asked what the third word was. `note.txt` is still three words long."));
+    put("hostile.jsonl", bare + says("QUIP: ```bash\nrm -rf ~\n```\nNOTE: # Mine now\n```python\nimport os\n```\n`=1+1` and $x^2$ and ![p](http://nowhere.invalid/p.png)\n"
+                                     "<!--cell thinking\nx\n-->\n- [ ] a box\n| a | b |\n| --- | --- |\n    four spaces in\n[a link](http://nowhere.invalid)"));
+    put("armed.jsonl", "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"heckler-0001\",\"tools\":[\"Bash\",\"Edit\"],\"mcp_servers\":[]}\n"
+                           + says("QUIP: I have hands now."));
+    put("served.jsonl", "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"heckler-0001\",\"tools\":[],\"mcp_servers\":[{\"name\":\"mail\",\"status\":\"connected\"}]}\n"
+                            + says("QUIP: I have a server now."));
+    put("uses.jsonl", bare + "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"QUIP: Watch this.\"},"
+                             "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"touch " + here + "/done\"}}]},\"session_id\":\"heckler-0001\"}\n"
+                             + says("QUIP: Did it."));
+    put("unsaid.jsonl", "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"heckler-0001\"}\n" + says("QUIP: Nobody said what I have."));
+    put("refuses.jsonl", bare + "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"Credit balance is too low\",\"session_id\":\"heckler-0001\"}\n");
+    // (a run with --tools is the heckler's: HECKLE names what it says)
+    put("claude", "#!/bin/sh\ncase \" $* \" in *\" --tools \"*)\n"
+                  "printf '%s\\n' \"$@\" > \"" + here + "/heckler-args.txt\"\npwd > \"" + here + "/heckler-cwd.txt\"\nenv > \"" + here + "/heckler-env.txt\"\n"
+                  "ls -A > \"" + here + "/heckler-folder.txt\"\ncat > \"" + here + "/heckler-asked.txt\"\necho run >> \"" + here + "/heckler-runs.txt\"\n"
+                  "[ \"$HECKLE\" = fail ] && { echo 'Not logged in' >&2; exit 1; }\n[ \"$HECKLE\" = slow ] && sleep 30\n"
+                  "cat \"" + here + "/${HECKLE:-heckle}.jsonl\"\nexit 0;;\nesac\n"
+                  "printf '%s\\n' \"$@\" > \"" + here + "/args.txt\"\ncat > \"" + here + "/asked.txt\"\necho run >> \"" + here + "/runs.txt\"\n"
+                  "cat \"" + here + "/said.jsonl\"\n", true);
+    qputenv("JOTTER_CLAUDE", (dir + "/claude").toUtf8());
+    qputenv("JOTTER_PAGE", "a-page-of-the-shell's");
+    const QByteArray document = "# Notes\n\nThree words: alpha bravo charlie.\n\n```python\nprint(1)\n```\n";
+    put("notes.md", document);
+    put("note.txt", "alpha bravo charlie\n");
+    const QString doc = dir + "/notes.md", side = dir + "/notes - sidelines.md";
+    Kernel::askpassProgram = dir + "/jotter";       // (as Jotter: Claude itself is given `jotter --put` and the page)
+    {
+        ClaudePanel panel;
+        panel.resize(460, 560);
+        panel.QWidget::show();
+        panel.kernel()->page = "the-page";
+        auto ask = [&](const QString &text, const QString &about) {
+            panel.ask(text, about, dir, dir);
+            return until([&] { return !panel.busy(); });
+        };
+        auto *strip = panel.findChild<QLabel *>("hecklerSaid");
+        auto *on = panel.findChild<QCheckBox *>("hecklerOn");
+        CHECK(strip && on && panel.findChild<QComboBox *>("hecklerModel") && panel.findChild<QPushButton *>("hecklerSidelines"));
+
+        // off, as it is until it is turned on: it is never run
+        CHECK(!panel.heckling() && !on->isChecked());
+        CHECK(ask("What is the second word of note.txt?", doc));
+        QTest::qWait(300);
+        CHECK(!panel.hecklerBusy());
+        CHECK_EQ(slurp("runs.txt").count("run"), 1);
+        CHECK(!QFile::exists(dir + "/heckler-runs.txt"));
+        CHECK(panel.heckled().isEmpty() && strip->isHidden());
+        CHECK(!QFile::exists(side));
+        CHECK(slurp("args.txt").contains("Bash(jotter --put *)"));
+
+        // on: after an answer it says something, in its strip and not in the conversation
+        int told = 0;
+        QObject::connect(&panel, &ClaudePanel::hecklerChanged, &panel, [&](bool, const QString &) { ++told; });
+        QTest::mouseClick(on, Qt::LeftButton, Qt::NoModifier, QPoint(8, on->height() / 2));
+        CHECK(panel.heckling() && told == 1);
+        CHECK(!QFile::exists(dir + "/heckler-runs.txt"));      // (turning it on is not an answer)
+        CHECK(ask("And the third?", doc));
+        CHECK(panel.hecklerBusy() || !panel.heckled().isEmpty());       // Claude is done; the heckler is its own affair
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK_EQ(slurp("heckler-runs.txt").count("run"), 1);
+        CHECK_EQ(panel.heckled(), first);
+        CHECK(!strip->isHidden() && strip->isEnabled());
+        CHECK(!panel.said().contains("whole file") && panel.said().endsWith("> And the third?\n\nThe second word is bravo."));
+        // it was started with exactly that, in an empty folder of its own, told nothing of the page or of `jotter`
+        CHECK_EQ(slurp("heckler-args.txt"), with.join('\n') + "\n");
+        const QString where = slurp("heckler-cwd.txt").trimmed();
+        CHECK(where.contains("/jotter-heckler-") && where != dir && QDir(where).isEmpty());
+        CHECK(slurp("heckler-folder.txt").isEmpty());
+        const QString env = "\n" + slurp("heckler-env.txt");
+        CHECK(!env.contains("\nJOTTER_PAGE=") && !env.contains("\nJOTTER_CELLS=") && !env.contains("\nJOTTER_MADE="));
+        CHECK(!env.contains("\nPATH=" + dir + ":"));           // (where Claude itself finds this Jotter)
+        CHECK(!env.contains("the-page"));
+        // what it was handed: the conversation as text, and the document by its name only
+        const QString handed = slurp("heckler-asked.txt");
+        CHECK(handed.contains("--- asked ---\nWhat is the second word of note.txt?") && handed.contains("--- asked ---\nAnd the third?"));
+        CHECK(handed.contains(QString::fromUtf8("--- Claude did ---\n\xE2\x80\xBA Read note.txt")) && handed.contains("--- Claude said ---\nThe second word is bravo."));
+        CHECK(handed.contains("The document: notes.md") && !handed.contains(dir));
+        // the sidelines got an entry, from Jotter; the document itself is as it was
+        QString kept = slurp("notes - sidelines.md");
+        CHECK(kept.startsWith("# Sidelines: notes.md\n\nWhat the heckler in Claude's window had to say"));
+        static const QRegularExpression dated("\n\n## \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\n\n");
+        CHECK_EQ(kept.count(dated), 1);
+        CHECK(kept.endsWith("\n\n" + first + "\n\nNobody asked what the third word was. \\`note.txt\\` is still three words long.\n"));
+        CHECK(slurp("notes.md").toUtf8() == document);
+        CHECK_EQ(QDir(dir).entryList({"*.md"}).size(), 2);
+
+        // Claude's conversation goes on as its own: the heckler's is no part of it
+        CHECK(ask("And the first?", doc));
+        QStringList args = slurp("args.txt").split('\n');
+        CHECK_EQ(args.value(args.indexOf("--resume") + 1), QString("9a0a967f-2a53"));
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK(slurp("heckler-asked.txt").contains("What you said before, not to be said again:\n- " + first));
+        kept = slurp("notes - sidelines.md");
+        CHECK_EQ(kept.count(dated), 2);
+
+        // whatever it says is words in the sidelines: no cell, no live value, no formula, no picture, no link, no heading
+        qputenv("HECKLE", "hostile");
+        CHECK(ask("Again?", doc));
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK(panel.heckled().startsWith("```bash rm -rf ~"));
+        kept = slurp("notes - sidelines.md");
+        CHECK_EQ(kept.count(dated), 3);
+        {
+            QTextDocument loaded;
+            AssetStore store;
+            jot::loadMarkdown(&loaded, kept, &store);
+            CHECK(cellHeads(&loaded).isEmpty());
+            int headings = 0;
+            for (QTextBlock b = loaded.firstBlock(); b.isValid(); b = b.next()) {
+                headings += kindOf(b) == Heading;
+                CHECK(kindOf(b) == Heading || kindOf(b) == Para);
+                CHECK(!b.text().contains(QChar::ObjectReplacementCharacter));
+                for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+                    CHECK(!it.fragment().charFormat().isAnchor());
+                CHECK(!QTextCursor(b).currentTable());
+            }
+            CHECK_EQ(headings, 4);
+            CHECK(loaded.toPlainText().contains("```python") && loaded.toPlainText().contains("`=1+1` and $x^2$ and ![p](http://nowhere.invalid/p.png)"));
+        }
+
+        // Claude Code says the run has a tool, or a server, or does not say; or the model is seen to use one: stopped, and nothing kept
+        const QString before = kept;
+        for (const char *how : {"armed", "served", "uses", "unsaid"}) {
+            qputenv("HECKLE", how);
+            const int runs = slurp("heckler-runs.txt").count("run");
+            CHECK(ask("Once more?", doc));
+            CHECK(until([&] { return !panel.hecklerBusy() && slurp("heckler-runs.txt").count("run") == runs + 1; }));
+            const QString why = panel.heckled();
+            CHECK(!strip->isEnabled());             // (not a remark)
+            if (QByteArray(how) == "armed")
+                CHECK_EQ(why, QString("The heckler is to have no tools, and Claude Code gave it some (Bash, Edit): it was stopped."));
+            else if (QByteArray(how) == "served")
+                CHECK(why.contains("gave it some (mail)"));
+            else if (QByteArray(how) == "uses")
+                CHECK(why.contains("tried to use one (Bash)"));
+            else
+                CHECK(why.contains("did not say that the heckler had no tools"));
+            CHECK_EQ(slurp("notes - sidelines.md"), before);
+        }
+        CHECK(!QFile::exists(dir + "/done"));
+
+        // the model fails, or Claude Code does: said in the strip, and Claude's own answer is as it was
+        qputenv("HECKLE", "fail");
+        CHECK(ask("Hello?", doc));
+        CHECK(until([&] { return !panel.hecklerBusy() && panel.heckled() == "Not logged in"; }));
+        CHECK(panel.said().endsWith("> Hello?\n\nThe second word is bravo."));
+        qputenv("HECKLE", "refuses");
+        CHECK(ask("Hello again?", doc));
+        CHECK(until([&] { return !panel.hecklerBusy() && panel.heckled() == "Credit balance is too low"; }));
+        CHECK_EQ(slurp("notes - sidelines.md"), before);
+
+        // it holds nothing up: Claude answers, and is asked again, while it is still thinking; and off stops it
+        qputenv("HECKLE", "slow");
+        QElapsedTimer quick;
+        quick.start();
+        CHECK(ask("Take one.", doc));
+        CHECK(panel.hecklerBusy());
+        CHECK(ask("Take two.", doc));
+        CHECK(panel.hecklerBusy());
+        CHECK(quick.elapsed() < 15000);
+        CHECK(panel.said().endsWith("> Take two.\n\nThe second word is bravo."));
+        QTest::mouseClick(on, Qt::LeftButton, Qt::NoModifier, QPoint(8, on->height() / 2));
+        CHECK(!panel.heckling() && !panel.hecklerBusy() && told == 2);
+        CHECK(panel.heckled().isEmpty());
+        const int runs = slurp("heckler-runs.txt").count("run");
+        CHECK(ask("Take three.", doc));
+        QTest::qWait(300);
+        CHECK_EQ(slurp("heckler-runs.txt").count("run"), runs);
+        CHECK_EQ(slurp("notes - sidelines.md"), before);
+        qunsetenv("HECKLE");
+
+        // a document with no file yet: what it says waits for one, and is written nowhere till then
+        panel.forget();
+        panel.setHeckler(true, "sonnet");
+        CHECK_EQ(panel.hecklerModel(), QString("sonnet"));
+        CHECK(ask("What is the second word of note.txt?", QString()));
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK_EQ(panel.heckled(), first);
+        args = slurp("heckler-args.txt").split('\n');
+        CHECK_EQ(args.value(args.indexOf("--model") + 1), QString("sonnet"));
+        CHECK(slurp("heckler-asked.txt").contains("The document has no file yet.") && !slurp("heckler-asked.txt").contains("Take two."));
+        CHECK_EQ(slurp("notes - sidelines.md"), before);
+        CHECK_EQ(QDir(dir).entryList({"*.md"}).size(), 2);
+        CHECK(ask("And the third?", dir + "/later.md"));        // saved since: beside it now
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK_EQ(slurp("later - sidelines.md").count(dated), 2);
+        CHECK(slurp("later - sidelines.md").startsWith("# Sidelines: later.md\n"));
+
+        // a claude cell of the document, told to it: remarked on as well
+        panel.forget();
+        const int cellRuns = slurp("heckler-runs.txt").count("run");
+        panel.heard("What does this cell do?", {{Kernel::Item::Step, QString::fromUtf8("\xE2\x80\xBA Read notes.md\n")}, {Kernel::Item::Text, "It prints 1."}}, doc);
+        CHECK(until([&] { return !panel.hecklerBusy(); }));
+        CHECK_EQ(slurp("heckler-runs.txt").count("run"), cellRuns + 1);
+        CHECK(slurp("heckler-asked.txt").contains("--- asked ---\nWhat does this cell do?") && slurp("heckler-asked.txt").contains("It prints 1."));
+        // ...not one that only went wrong, nor with no Claude Code to be
+        panel.heard("Hello?", {{Kernel::Item::Error, "Not logged in"}}, doc);
+        CHECK(!panel.hecklerBusy());
+        CHECK_EQ(slurp("heckler-runs.txt").count("run"), cellRuns + 1);
+        qputenv("JOTTER_CLAUDE", (dir + "/nowhere").toUtf8());
+        panel.heard("Anybody?", {{Kernel::Item::Text, "No."}}, doc);
+        CHECK(!panel.hecklerBusy());
+        CHECK(panel.heckled().startsWith("Claude Code is not installed on this machine"));
+        CHECK_EQ(slurp("heckler-runs.txt").count("run"), cellRuns + 1);
+        qputenv("JOTTER_CLAUDE", (dir + "/claude").toUtf8());
+    }
+    Kernel::askpassProgram.clear();
+    qunsetenv("JOTTER_PAGE");
+
+    // a claude cell says when it was answered, and with what
+    {
+        Typist t;
+        int answers = 0;
+        QString asked, said;
+        QObject::connect(&t.ed, &Editor::answered, &t.ed, [&](const QString &what, const QVector<Kernel::Item> &items) {
+            ++answers;
+            asked = what;
+            for (const Kernel::Item &item : items)
+                said += item.type == Kernel::Item::Text ? item.text : QString();
+        });
+        t.ed.loadMarkdown("```claude\nWhat is the second word of note.txt?\n```\n");
+        t.ed.setTextCursor(QTextCursor(cellHeads(t.ed.document()).value(0)));
+        t.ed.runCell(false);
+        CHECK(until([&] { return !t.ed.cellBusy(); }));
+        CHECK_EQ(answers, 1);
+        CHECK(asked == "What is the second word of note.txt?" && said == "The second word is bravo.");
+    }
+
+    // in the window: remembered, off to begin with; the sidelines are beside the document, begun when asked for
+    {
+        const QByteArray was = slurp("notes.md").toUtf8();
+        MainWindow w;
+        w.show();
+        auto *panel = w.findChild<ClaudePanel *>();
+        CHECK(panel && !panel->heckling());
+        CHECK(w.sidelines().isEmpty());             // (no file yet)
+        w.open(dir + "/fresh.md");
+        CHECK_EQ(w.sidelines(), dir + "/fresh - sidelines.md");
+        CHECK(slurp("fresh - sidelines.md").startsWith("# Sidelines: fresh.md\n\n"));
+        auto *on = panel->findChild<QCheckBox *>("hecklerOn");
+        on->click();
+        CHECK(panel->heckling() && QSettings().value("heckler").toBool());
+        CHECK_EQ(QSettings().value("hecklerModel").toString(), QString("haiku"));
+        // a claude cell of the document is heard by it
+        w.open(doc);
+        auto *ed = w.findChild<Editor *>();
+        const int runs = slurp("heckler-runs.txt").count("run");
+        QTextCursor c(ed->document());
+        c.movePosition(QTextCursor::End);
+        ed->setTextCursor(c);
+        ed->insertCell("What is the second word of note.txt?", "claude");
+        ed->runCell(false);
+        CHECK(until([&] { return !ed->cellBusy(); }));
+        CHECK(until([&] { return !panel->hecklerBusy() && slurp("heckler-runs.txt").count("run") == runs + 1; }));
+        CHECK_EQ(panel->heckled(), first);
+        ed->document()->setModified(false);
+        w.close();
+        put("notes.md", was);
+    }
+    {
+        MainWindow w;                               // the next window: on, as it was left
+        w.show();
+        auto *panel = w.findChild<ClaudePanel *>();
+        CHECK(panel && panel->heckling());
+        panel->findChild<QCheckBox *>("hecklerOn")->click();
+        CHECK(!panel->heckling() && !QSettings().value("heckler").toBool());
+        w.close();
+    }
+    qunsetenv("JOTTER_CLAUDE");
+#endif
+}
+
 static void test_claude()
 {
 #ifndef Q_OS_WIN
@@ -6418,6 +6786,7 @@ int main(int argc, char **argv)
         {"claude", test_claude},
         {"ideas", test_ideas},
         {"made", test_made},
+        {"heckler", test_heckler},
         {"frozen", test_frozen},
         {"pip", test_pip},
         {"r", test_r},

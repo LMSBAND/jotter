@@ -2,6 +2,8 @@
 
 #include "model.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -56,13 +58,126 @@ ClaudePanel::ClaudePanel(QWidget *parent) : QWidget(parent)
     row->addWidget(m_doing, 1);
     row->addWidget(m_after);
     row->addWidget(m_send);
+    // The heckler's strip: under the conversation, and not part of it.
+    auto *strip = new QFrame(this);
+    strip->setObjectName("claudeHeckler");
+    auto *stripColumn = new QVBoxLayout(strip);
+    stripColumn->setContentsMargins(0, 4, 0, 2);
+    stripColumn->setSpacing(4);
+    m_heckle = new QCheckBox(tr("Heckler"), strip);
+    m_heckle->setObjectName("hecklerOn");
+    m_heckle->setToolTip(tr("A small model in the corner that says something about the work after each answer. It has no tools and can do "
+                            "nothing else. Each remark is a run of your own Claude Code."));
+    m_hecklerWho = new QComboBox(strip);
+    m_hecklerWho->setObjectName("hecklerModel");
+    m_hecklerWho->addItem(tr("Haiku"), "haiku");
+    m_hecklerWho->addItem(tr("Sonnet"), "sonnet");
+    m_hecklerWho->setToolTip(tr("The model that heckles: Haiku is the small quick one, Sonnet has more to say and costs more"));
+    auto *sidelines = new QPushButton(tr("Sidelines"), strip);
+    sidelines->setObjectName("hecklerSidelines");
+    sidelines->setToolTip(tr("Open the document where Jotter keeps what the heckler said: beside this one, with \" - sidelines\" after its name"));
+    auto *stripRow = new QHBoxLayout;
+    stripRow->addWidget(m_heckle);
+    stripRow->addWidget(m_hecklerWho);
+    stripRow->addStretch(1);
+    stripRow->addWidget(sidelines);
+    m_hecklerSaid = new QLabel(strip);
+    m_hecklerSaid->setObjectName("hecklerSaid");
+    m_hecklerSaid->setTextFormat(Qt::PlainText);
+    m_hecklerSaid->setWordWrap(true);
+    m_hecklerSaid->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_hecklerSaid->hide();
+    stripColumn->addLayout(stripRow);
+    stripColumn->addWidget(m_hecklerSaid);
     column->addWidget(m_log, 1);
+    column->addWidget(strip);
     column->addWidget(m_waiting);
     column->addWidget(m_ask);
     column->addLayout(row);
     connect(m_send, &QPushButton::clicked, this, [this] { busy() ? stop() : send(); });
     connect(m_after, &QPushButton::clicked, this, [this] { later(m_ask->toPlainText()); });
     connect(&m_kernel, &Kernel::printed, this, [this] { show(m_kernel.output(), true); });
+    connect(m_heckle, &QCheckBox::clicked, this, [this](bool on) {
+        setHeckler(on, m_hecklerModel);
+        emit hecklerChanged(m_heckling, m_hecklerModel);
+    });
+    connect(m_hecklerWho, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        setHeckler(m_heckling, m_hecklerWho->itemData(index).toString());
+        emit hecklerChanged(m_heckling, m_hecklerModel);
+    });
+    connect(sidelines, &QPushButton::clicked, this, &ClaudePanel::sidelinesWanted);
+    connect(&m_heckler, &Heckler::remarked, this, [this](const QString &quip, const QString &note) {
+        m_remarks << quip;
+        m_unwritten.append({QDateTime::currentDateTime(), quip, note});
+        sideline();
+        m_hecklerSaid->setEnabled(true);
+        m_hecklerSaid->setText(quip);
+        m_hecklerSaid->setToolTip(note);
+        m_hecklerSaid->show();
+    });
+    connect(&m_heckler, &Heckler::failed, this, [this](const QString &why) {
+        m_hecklerSaid->setEnabled(false);       // (not a remark: why there is none)
+        m_hecklerSaid->setText(why);
+        m_hecklerSaid->setToolTip(QString());
+        m_hecklerSaid->show();
+    });
+    setHeckler(false);
+}
+
+// ---- the heckler -------------------------------------------------------------------
+
+void ClaudePanel::setHeckler(bool on, const QString &model)
+{
+    if (model == "haiku" || model == "sonnet")
+        m_hecklerModel = model;
+    m_heckling = on;
+    m_heckle->setChecked(on);
+    m_hecklerWho->setCurrentIndex(qMax(0, m_hecklerWho->findData(m_hecklerModel)));
+    m_hecklerWho->setEnabled(on);
+    if (!on) {
+        m_heckler.stop();
+        m_hecklerSaid->hide();
+    }
+}
+
+QString ClaudePanel::heckled() const
+{
+    return m_hecklerSaid->isHidden() ? QString() : m_hecklerSaid->text();
+}
+
+void ClaudePanel::heard(const QString &asked, const QVector<Kernel::Item> &items, const QString &doc)
+{
+    Heckler::Turn turn;
+    turn.asked = asked;
+    bool spoke = false;
+    for (const Kernel::Item &item : items) {
+        spoke = spoke || (item.type == Kernel::Item::Text && !item.text.trimmed().isEmpty());
+        if (item.type == Kernel::Item::Text)
+            turn.said += item.text;
+        else if (item.type == Kernel::Item::Step)
+            turn.did += item.text;
+        else if (item.type == Kernel::Item::Error)
+            turn.said += "\n(went wrong: " + item.text.trimmed() + ")";
+    }
+    m_turns.append(turn);
+    while (m_turns.size() > 12)     // (it is handed fewer than that: see Heckler::brief)
+        m_turns.removeFirst();
+    m_doc = doc;
+    sideline();
+    if (m_heckling && spoke)        // (an answer that was only what went wrong would go wrong for it too)
+        m_heckler.watch(m_turns, m_doc, m_remarks, m_hecklerModel);
+}
+
+// What it said that is not in the sidelines yet goes there, if the document has a file to keep them beside.
+void ClaudePanel::sideline()
+{
+    const QString path = Heckler::sidePath(m_doc);
+    if (path.isEmpty())
+        return;
+    while (!m_unwritten.isEmpty()) {
+        const Entry entry = m_unwritten.takeFirst();
+        Heckler::addEntry(path, m_doc, entry.when, entry.quip, entry.note);
+    }
 }
 
 bool ClaudePanel::eventFilter(QObject *watched, QEvent *event)
@@ -109,6 +224,7 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
     if (m_ask->toPlainText().trimmed() == m_asked)
         m_ask->clear();         // (a note that waited is asked while something else may be being typed)
     m_cwd = cwd;
+    m_doc = doc;
     m_stopped = false;
     m_send->setText(tr("Stop"));
     m_after->show();
@@ -120,6 +236,8 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
             m_session = m_kernel.claudeSession();
         show(items, false);
         m_before = said();
+        if (!m_stopped)
+            heard(m_asked, items, m_doc);       // (the heckler's own affair from here: nothing waits for it)
         m_asked.clear();
         m_send->setText(tr("Send"));
         m_after->hide();
@@ -296,6 +414,13 @@ void ClaudePanel::forget()
     m_doing->clear();
     for (const QString &file : made())
         remove(file);
+    m_heckler.stop();
+    m_turns.clear();
+    m_remarks.clear();
+    m_unwritten.clear();
+    m_doc.clear();
+    m_hecklerSaid->clear();
+    m_hecklerSaid->hide();
 }
 
 QStringList ClaudePanel::ideas(const QString &text)

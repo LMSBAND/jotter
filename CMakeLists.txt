@@ -36,6 +36,7 @@ add_library(jottercore STATIC
   src/recall.cpp
   src/exporter.cpp
   src/words.cpp
+  src/heckler.cpp
   src/claudepanel.cpp
   src/mainwindow.cpp
   data/resources.qrc
