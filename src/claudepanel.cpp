@@ -234,9 +234,12 @@ void ClaudePanel::showMade(const QString &folder)
         column->addLayout(across);
         connect(save, &QPushButton::clicked, this, [this, path] { keep(path); });
         connect(gone, &QPushButton::clicked, this, [this, path] { remove(path); });
-        const int row = qMax(name->sizeHint().height(), save->sizeHint().height());
+        // (the name wraps to the room left beside the buttons, so it is measured at that width)
+        const int wide = first.isValid() ? qMax(first.width(), 320) + 20 : 360;
+        const int nameRoom = qMax(60, wide - 20 - save->sizeHint().width() - gone->sizeHint().width() - 2 * across->spacing());
+        const int row = qMax(name->heightForWidth(nameRoom), save->sizeHint().height());
         if (first.isValid())
-            bubble->resize(qMax(first.width(), 320) + 20, first.height() + row + 26);
+            bubble->resize(wide, first.height() + row + 26);
         else
             bubble->resize(360, row + 18);
         bubble->show();
