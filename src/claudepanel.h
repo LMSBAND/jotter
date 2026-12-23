@@ -5,18 +5,24 @@
 // document gets only what Claude puts in it (`jotter --put`, `jotter --edit`,
 // through the page's door). The window that owns this saves the document as
 // something is asked, so that Claude reads it as it is.
+//
+// The window has two tabs, and the one that shows is the one being talked to.
+// "Claude" is that conversation. "On the Side" is a second Claude with a
+// conversation of its own (sideclaude.h), for asking other things while the
+// first one works: it reads and searches and changes nothing, it can be told
+// what the main conversation has come to, and neither waits for the other.
 #pragma once
 
-#include "heckler.h"
 #include "kernel.h"
+#include "sideclaude.h"
 
 #include <QWidget>
 
-class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
+class QTabWidget;
 
 namespace jot {
 
@@ -52,32 +58,37 @@ public:
     QStringList made() const;                   // the files that have a bubble now
     bool keep(const QString &file, const QString &to = QString());
     void remove(const QString &file);
-    // The heckler (heckler.h): a small model that remarks on the work after each answer, in a strip of its
-    // own under the conversation and never in it, and can do nothing else. Off until it is turned on in that
-    // strip, because each remark is a run of the user's own Claude Code; model: "haiku" or "sonnet". Turned
-    // off, one that is being thought of is dropped. What is asked and answered in this window it sees by
-    // itself; a claude cell of the document is told to it with heard(). Each remark is added by Jotter to the
-    // document's sidelines (Heckler::sidePath), or kept for when the document has a file.
-    void setHeckler(bool on, const QString &model = QString());
-    bool heckling() const { return m_heckling; }
-    QString hecklerModel() const { return m_hecklerModel; }
-    QString heckled() const;                    // what its strip says now
-    bool hecklerBusy() const { return m_heckler.busy(); }   // it is thinking of something to say
-    void heard(const QString &asked, const QVector<Kernel::Item> &items, const QString &doc);
+
+    // On the side: asked in its own conversation, which goes on from question to question until it is begun
+    // afresh. doc, cwd: as for ask(). It is handed the last of the main conversation with the question (what
+    // is being answered there now included), and has no part in it; Stop and Start Afresh are its own.
+    void askSide(const QString &text, const QString &doc, const QString &cwd);
+    void stopSide() { m_side.stop(); }
+    void forgetSide();
+    bool sideBusy() const { return m_side.busy(); }
+    QString sideSaid() const;                   // all that was asked and answered there, as its tab shows it
+    QString sideSession() const { return m_side.session(); }
+    QString sideModel() const { return m_sideModel; }       // "sonnet" or "haiku"
+    void setSideModel(const QString &model);
+    bool onSide() const;                        // its tab is the one that shows
+    void showSide(bool side);
 
 signals:
     void asking(const QString &text);           // Send: the owner saves the document and calls ask()
     void done();                                // it has answered (or was stopped)
-    void hecklerChanged(bool on, const QString &model);     // in its strip: the owner remembers it
-    void sidelinesWanted();                     // the strip's button: the owner opens the document's sidelines
+    void askingSide(const QString &text);       // Send, on the side: the owner calls askSide()
+    void sideModelChanged(const QString &model);    // picked in its tab: the owner remembers it
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void send();
+    void sendSide();
     void show(const QVector<Kernel::Item> &items, bool live);
-    void sideline();
+    void showSideTurn(bool live);
+    void nameTabs();
+    QVector<SideClaude::Turn> turns() const;
 
     Kernel m_kernel;
     QPlainTextEdit *m_log = nullptr, *m_ask = nullptr;
@@ -87,16 +98,16 @@ private:
     QString m_before, m_asked, m_session;       // the turns that are over; what is being answered; which conversation
     QString m_later, m_cwd;                     // what is asked when this is answered; the document's folder
     bool m_stopped = false;
-    Heckler m_heckler;
-    QCheckBox *m_heckle = nullptr;
-    QComboBox *m_hecklerWho = nullptr;
-    QLabel *m_hecklerSaid = nullptr;
-    bool m_heckling = false;
-    QString m_hecklerModel = QStringLiteral("haiku"), m_doc;       // ...and the document the conversation is about ("": it has no file yet)
-    QVector<Heckler::Turn> m_turns;             // the last of what was asked and answered, for it to remark on
-    QStringList m_remarks;                      // what it has said
-    struct Entry { QDateTime when; QString quip, note; };
-    QVector<Entry> m_unwritten;                 // remarks that wait for the document to have a file
+    QTabWidget *m_tabs = nullptr;
+    QVector<SideClaude::Turn> m_turns;          // the last of what was asked and answered here, for the side to be told
+    SideClaude m_side;
+    QPlainTextEdit *m_sideLog = nullptr, *m_sideAsk = nullptr;
+    QLabel *m_sideDoing = nullptr;
+    QPushButton *m_sideSend = nullptr, *m_sideNew = nullptr;
+    QComboBox *m_sideWho = nullptr;
+    QString m_sideBefore, m_sideAsked;          // its turns that are over; what it is answering
+    QString m_sideModel = QStringLiteral("sonnet");
+    bool m_unseen[2] = {false, false};          // a tab that is not showing has an answer that was not looked at
 };
 
 }  // namespace jot

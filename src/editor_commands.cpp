@@ -1598,8 +1598,6 @@ void Editor::finishRun(const QVector<Kernel::Item> &items, bool ok)
             showClaude(head, items, false);
         else
             setOutputs(head, items);
-        if (m_asking && !m_stopped)
-            emit answered(m_asked, items);
         head = document()->findBlock(pos);
         if (typing)
             toOutputEnd(head);

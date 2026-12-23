@@ -10,7 +10,7 @@ It is an ordinary Markdown file and a copy of your own, so type in it, run it, b
 
 - [ ] **Photos**: **Insert > Photo** puts in one photo or several, each the right way up and at a size a document has use for
 - [ ] **Draw and write on a picture**: double-click any picture for a pen, an eraser and boxes of text. The photo itself stays as it was, and what is on it can be changed or taken off later
-- [ ] **A heckler in Claude's window**: tick **Heckler** under the conversation (View > Claude) and a small model says what it thinks of the work after each answer. It has no tools and can do nothing else; what it says is kept in `notes - sidelines.md` beside the document
+- [ ] **A second Claude, on the side**: the Claude window (View > Claude) has a second tab, **On the Side**. Ask it other things while the first one works: it reads the files and the document, changes nothing, and neither waits for the other
 - [ ] **Thesaurus, definitions and rhymes**: right-click a word (or select one and right-click) for Definitions, Synonyms and Rhymes; **View > Thesaurus & Rhymes** (Shift+F7) keeps them down the right side, following the word at the cursor
 - [ ] **A PDF from the command line**: `jotter --pdf notes.md notes.pdf` makes the same PDF that File > Export as PDF does, with no window
 - [ ] **View > Colours**: the LMS colours around the page, or Black and White, Autumn, Halloween, Winter Solstice, Summer Solstice
@@ -438,17 +438,19 @@ What is in this folder? Two sentences.
 
 What Claude may do without asking is set in **Cell > Claude Cells**: look only, change files, or decide for itself what is safe. That is your choice on this computer; a document cannot make it for you. Run All leaves claude cells alone.
 
-## The heckler
+## Claude on the side
 
-**View > Claude** (Ctrl+Shift+A) is Claude in a window of its own beside the document: what is asked and said stays there, and the document gets what Claude puts in it. Under the conversation there is a box to tick, **Heckler**. Ticked, a small model watches from the corner and says something short about the work after each answer: what was just done, what looks off, what was forgotten. It is off until you tick it, because each remark is a run of your own Claude Code. Haiku is the small quick one; Sonnet has more to say and costs more.
+**View > Claude** (Ctrl+Shift+A) is Claude in a window of its own beside the document: what is asked and said stays there, and the document gets what Claude puts in it. The window has two tabs, and the one that shows is the one you are talking to. **Claude** works on the document. **On the Side** is a second Claude with a conversation of its own, for asking other things while the first one is busy: where something is, what a file does, what the first one just did.
 
-- [ ] Open the Claude window, tick **Heckler** and ask Claude for something: when Claude has answered, the heckler has its say in the strip under the conversation, not in it
-- [ ] Ask again while it is still thinking: Claude does not wait for it
-- [ ] **Sidelines** opens `notes - sidelines.md`, beside `notes.md`: every remark with its date, and whatever it thought worth keeping. **F5** in that window shows what was added since it was opened
-- [ ] Ask something in a claude cell: that is heckled too
-- [ ] Untick it: it is stopped where it is, and is not run again
+- [ ] Ask Claude for something that takes a while. While it works, open **On the Side** and ask something else: it answers, and Claude has not stopped or waited
+- [ ] Ask it "what is the other one doing?": it is told the last of the main conversation with each question
+- [ ] Ask a follow-up: its conversation goes on. **Start Afresh** begins another
+- [ ] **Stop** in its tab stops it and not Claude; Stop in Claude's tab stops Claude and not it
+- [ ] A tab that is working says so with a … after its name, and one that answered while you were in the other with a •
+- [ ] Select some of an answer and copy it, as in Claude's tab
+- [ ] **Sonnet** or **Haiku** answers there; Haiku is the small quick one
 
-It cannot do anything but talk. It is run with no tools, none of your settings or connected services, in an empty folder of its own, and is told nothing of the page. Jotter hands it the last of the conversation as text, stops it if Claude Code says it was given a tool, and writes its words into the sidelines itself, as plain words: nothing it says can be a cell.
+It answers only when it is asked. It looks and does not touch: it is run in the document's folder with the tools that read and search files (Read, Grep, Glob) and no other, with none of your settings or connected services, and is told nothing of the page. So it cannot change a file, put a cell in the document or say anything in the main conversation; if Claude Code gives it any other tool, Jotter stops it. The document it reads is the file: saved as you ask, or, while Claude is at work on the page, as it was last saved.
 
 ## Seen Before
 

@@ -2,7 +2,6 @@
 
 #include "model.h"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -19,13 +18,21 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace jot {
 
 ClaudePanel::ClaudePanel(QWidget *parent) : QWidget(parent)
 {
-    auto *column = new QVBoxLayout(this);
+    auto *whole = new QVBoxLayout(this);
+    whole->setContentsMargins(0, 0, 0, 0);
+    m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName("claudeTabs");
+    m_tabs->setDocumentMode(true);
+    whole->addWidget(m_tabs);
+    auto *main = new QWidget(m_tabs);
+    auto *column = new QVBoxLayout(main);
     column->setContentsMargins(6, 6, 6, 6);
     column->setSpacing(4);
     m_log = new QPlainTextEdit(this);
@@ -58,134 +65,190 @@ ClaudePanel::ClaudePanel(QWidget *parent) : QWidget(parent)
     row->addWidget(m_doing, 1);
     row->addWidget(m_after);
     row->addWidget(m_send);
-    // The heckler's strip: under the conversation, and not part of it.
-    auto *strip = new QFrame(this);
-    strip->setObjectName("claudeHeckler");
-    auto *stripColumn = new QVBoxLayout(strip);
-    stripColumn->setContentsMargins(0, 4, 0, 2);
-    stripColumn->setSpacing(4);
-    m_heckle = new QCheckBox(tr("Heckler"), strip);
-    m_heckle->setObjectName("hecklerOn");
-    m_heckle->setToolTip(tr("A small model in the corner that says something about the work after each answer. It has no tools and can do "
-                            "nothing else. Each remark is a run of your own Claude Code."));
-    m_hecklerWho = new QComboBox(strip);
-    m_hecklerWho->setObjectName("hecklerModel");
-    m_hecklerWho->addItem(tr("Haiku"), "haiku");
-    m_hecklerWho->addItem(tr("Sonnet"), "sonnet");
-    m_hecklerWho->setToolTip(tr("The model that heckles: Haiku is the small quick one, Sonnet has more to say and costs more"));
-    auto *sidelines = new QPushButton(tr("Sidelines"), strip);
-    sidelines->setObjectName("hecklerSidelines");
-    sidelines->setToolTip(tr("Open the document where Jotter keeps what the heckler said: beside this one, with \" - sidelines\" after its name"));
-    auto *stripRow = new QHBoxLayout;
-    stripRow->addWidget(m_heckle);
-    stripRow->addWidget(m_hecklerWho);
-    stripRow->addStretch(1);
-    stripRow->addWidget(sidelines);
-    m_hecklerSaid = new QLabel(strip);
-    m_hecklerSaid->setObjectName("hecklerSaid");
-    m_hecklerSaid->setTextFormat(Qt::PlainText);
-    m_hecklerSaid->setWordWrap(true);
-    m_hecklerSaid->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_hecklerSaid->hide();
-    stripColumn->addLayout(stripRow);
-    stripColumn->addWidget(m_hecklerSaid);
     column->addWidget(m_log, 1);
-    column->addWidget(strip);
     column->addWidget(m_waiting);
     column->addWidget(m_ask);
     column->addLayout(row);
     connect(m_send, &QPushButton::clicked, this, [this] { busy() ? stop() : send(); });
     connect(m_after, &QPushButton::clicked, this, [this] { later(m_ask->toPlainText()); });
     connect(&m_kernel, &Kernel::printed, this, [this] { show(m_kernel.output(), true); });
-    connect(m_heckle, &QCheckBox::clicked, this, [this](bool on) {
-        setHeckler(on, m_hecklerModel);
-        emit hecklerChanged(m_heckling, m_hecklerModel);
+
+    // On the side: the same again, for the other Claude.
+    auto *side = new QWidget(m_tabs);
+    auto *sideColumn = new QVBoxLayout(side);
+    sideColumn->setContentsMargins(6, 6, 6, 6);
+    sideColumn->setSpacing(4);
+    m_sideLog = new QPlainTextEdit(side);
+    m_sideLog->setObjectName("sideLog");
+    m_sideLog->setReadOnly(true);
+    m_sideLog->setFrameShape(QFrame::NoFrame);
+    m_sideLog->setPlaceholderText(tr("Ask something else here while Claude works. This one reads the files and the document and changes "
+                                     "nothing; it knows what Claude has said in the other tab."));
+    m_sideAsk = new QPlainTextEdit(side);
+    m_sideAsk->setObjectName("sideAsk");
+    m_sideAsk->setPlaceholderText(tr("Enter sends, Shift+Enter is a new line"));
+    m_sideAsk->setFixedHeight(fontMetrics().lineSpacing() * 4 + 12);
+    m_sideAsk->setTabChangesFocus(true);
+    m_sideAsk->installEventFilter(this);
+    m_sideDoing = new QLabel(side);
+    m_sideDoing->setObjectName("sideDoing");
+    m_sideDoing->setEnabled(false);
+    m_sideDoing->setTextFormat(Qt::PlainText);
+    m_sideWho = new QComboBox(side);
+    m_sideWho->setObjectName("sideModel");
+    m_sideWho->addItem(tr("Sonnet"), "sonnet");
+    m_sideWho->addItem(tr("Haiku"), "haiku");
+    m_sideWho->setToolTip(tr("The model that answers on the side: Haiku is the small quick one"));
+    m_sideNew = new QPushButton(tr("Start Afresh"), side);
+    m_sideNew->setObjectName("sideNew");
+    m_sideNew->setToolTip(tr("Forget this conversation on the side: what is asked next begins another"));
+    m_sideSend = new QPushButton(tr("Send"), side);
+    m_sideSend->setObjectName("sideSend");
+    auto *sideRow = new QHBoxLayout;
+    sideRow->addWidget(m_sideDoing, 1);
+    sideRow->addWidget(m_sideWho);
+    sideRow->addWidget(m_sideNew);
+    sideRow->addWidget(m_sideSend);
+    sideColumn->addWidget(m_sideLog, 1);
+    sideColumn->addWidget(m_sideAsk);
+    sideColumn->addLayout(sideRow);
+    m_tabs->addTab(main, QString());
+    m_tabs->addTab(side, QString());
+    nameTabs();
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int now) {
+        m_unseen[now == 1] = false;
+        nameTabs();
+        typeIn();
     });
-    connect(m_hecklerWho, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
-        setHeckler(m_heckling, m_hecklerWho->itemData(index).toString());
-        emit hecklerChanged(m_heckling, m_hecklerModel);
+    connect(m_sideSend, &QPushButton::clicked, this, [this] { sideBusy() ? stopSide() : sendSide(); });
+    connect(m_sideNew, &QPushButton::clicked, this, &ClaudePanel::forgetSide);
+    connect(m_sideWho, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        setSideModel(m_sideWho->itemData(index).toString());
+        emit sideModelChanged(m_sideModel);
     });
-    connect(sidelines, &QPushButton::clicked, this, &ClaudePanel::sidelinesWanted);
-    connect(&m_heckler, &Heckler::remarked, this, [this](const QString &quip, const QString &note) {
-        m_remarks << quip;
-        m_unwritten.append({QDateTime::currentDateTime(), quip, note});
-        sideline();
-        m_hecklerSaid->setEnabled(true);
-        m_hecklerSaid->setText(quip);
-        m_hecklerSaid->setToolTip(note);
-        m_hecklerSaid->show();
+    connect(&m_side, &SideClaude::changed, this, [this] { showSideTurn(true); });
+    connect(&m_side, &SideClaude::done, this, [this] {
+        showSideTurn(false);
+        m_sideBefore = sideSaid();
+        m_sideAsked.clear();
+        m_sideSend->setText(tr("Send"));
+        m_unseen[1] = !onSide();
+        nameTabs();
     });
-    connect(&m_heckler, &Heckler::failed, this, [this](const QString &why) {
-        m_hecklerSaid->setEnabled(false);       // (not a remark: why there is none)
-        m_hecklerSaid->setText(why);
-        m_hecklerSaid->setToolTip(QString());
-        m_hecklerSaid->show();
-    });
-    setHeckler(false);
 }
 
-// ---- the heckler -------------------------------------------------------------------
+// ---- on the side -------------------------------------------------------------------
 
-void ClaudePanel::setHeckler(bool on, const QString &model)
+// Which is which, and what each is at: one that is working says so, and one that has answered where it was
+// not being looked at keeps a mark until it is.
+void ClaudePanel::nameTabs()
 {
-    if (model == "haiku" || model == "sonnet")
-        m_hecklerModel = model;
-    m_heckling = on;
-    m_heckle->setChecked(on);
-    m_hecklerWho->setCurrentIndex(qMax(0, m_hecklerWho->findData(m_hecklerModel)));
-    m_hecklerWho->setEnabled(on);
-    if (!on) {
-        m_heckler.stop();
-        m_hecklerSaid->hide();
+    const QString names[2] = {tr("Claude"), tr("On the Side")};
+    const bool working[2] = {!m_asked.isEmpty(), sideBusy()};      // (what each is answering, if it is)
+    for (int i = 0; i < 2; ++i)
+        m_tabs->setTabText(i, names[i] + (working[i] ? QString::fromUtf8(" \xE2\x80\xA6") : m_unseen[i] ? QString::fromUtf8(" \xE2\x80\xA2") : QString()));
+}
+
+bool ClaudePanel::onSide() const
+{
+    return m_tabs->currentIndex() == 1;
+}
+
+void ClaudePanel::showSide(bool side)
+{
+    m_tabs->setCurrentIndex(side ? 1 : 0);
+}
+
+void ClaudePanel::setSideModel(const QString &model)
+{
+    m_sideModel = model == "haiku" ? QStringLiteral("haiku") : QStringLiteral("sonnet");
+    m_sideWho->setCurrentIndex(qMax(0, m_sideWho->findData(m_sideModel)));
+}
+
+void ClaudePanel::sendSide()
+{
+    const QString text = m_sideAsk->toPlainText().trimmed();
+    if (!text.isEmpty() && !sideBusy())         // (while it answers, what is typed stays typed)
+        emit askingSide(text);
+}
+
+// The main conversation as the side is told it: the turns that are over, and the one being answered now, as
+// far as it has come.
+QVector<SideClaude::Turn> ClaudePanel::turns() const
+{
+    QVector<SideClaude::Turn> all = m_turns;
+    if (!m_asked.isEmpty()) {
+        SideClaude::Turn now;
+        now.asked = m_asked;
+        now.working = true;
+        for (const Kernel::Item &item : m_kernel.output()) {
+            if (item.type == Kernel::Item::Text)
+                now.said += item.text;
+            else if (item.type == Kernel::Item::Step)
+                now.did += item.text;
+        }
+        all.append(now);
     }
+    return all;
 }
 
-QString ClaudePanel::heckled() const
+void ClaudePanel::askSide(const QString &text, const QString &doc, const QString &cwd)
 {
-    return m_hecklerSaid->isHidden() ? QString() : m_hecklerSaid->text();
-}
-
-void ClaudePanel::heard(const QString &asked, const QVector<Kernel::Item> &items, const QString &doc)
-{
-    Heckler::Turn turn;
-    turn.asked = asked;
-    bool spoke = false;
-    for (const Kernel::Item &item : items) {
-        spoke = spoke || (item.type == Kernel::Item::Text && !item.text.trimmed().isEmpty());
-        if (item.type == Kernel::Item::Text)
-            turn.said += item.text;
-        else if (item.type == Kernel::Item::Step)
-            turn.did += item.text;
-        else if (item.type == Kernel::Item::Error)
-            turn.said += "\n(went wrong: " + item.text.trimmed() + ")";
-    }
-    m_turns.append(turn);
-    while (m_turns.size() > 12)     // (it is handed fewer than that: see Heckler::brief)
-        m_turns.removeFirst();
-    m_doc = doc;
-    sideline();
-    if (m_heckling && spoke)        // (an answer that was only what went wrong would go wrong for it too)
-        m_heckler.watch(m_turns, m_doc, m_remarks, m_hecklerModel);
-}
-
-// What it said that is not in the sidelines yet goes there, if the document has a file to keep them beside.
-void ClaudePanel::sideline()
-{
-    const QString path = Heckler::sidePath(m_doc);
-    if (path.isEmpty())
+    if (sideBusy() || text.trimmed().isEmpty())
         return;
-    while (!m_unwritten.isEmpty()) {
-        const Entry entry = m_unwritten.takeFirst();
-        Heckler::addEntry(path, m_doc, entry.when, entry.quip, entry.note);
+    m_sideAsked = text.trimmed();
+    if (m_sideAsk->toPlainText().trimmed() == m_sideAsked)
+        m_sideAsk->clear();
+    m_sideSend->setText(tr("Stop"));
+    m_side.ask(m_sideAsked, SideClaude::context(turns()), m_sideModel, doc, cwd);
+    if (sideBusy()) {           // (not: there is no Claude Code, which has been said)
+        showSideTurn(true);
+        nameTabs();
     }
+}
+
+void ClaudePanel::forgetSide()
+{
+    m_side.forget();
+    m_sideBefore.clear();
+    m_sideAsked.clear();
+    m_sideLog->clear();
+    m_sideDoing->clear();
+    m_sideSend->setText(tr("Send"));
+    m_unseen[1] = false;
+    nameTabs();
+}
+
+QString ClaudePanel::sideSaid() const
+{
+    return m_sideLog->toPlainText();
+}
+
+// Its turn that is being answered, under those that are over (as show() does for Claude's).
+void ClaudePanel::showSideTurn(bool live)
+{
+    static const QRegularExpression gaps(QStringLiteral("\n{3,}"));
+    const QString answer = m_side.said().trimmed().replace(gaps, QStringLiteral("\n\n"));
+    QString text = m_sideBefore;
+    if (!text.isEmpty())
+        text += "\n\n" + QString(24, QChar(0x2500)) + "\n\n";
+    text += "> " + QString(m_sideAsked).replace("\n", "\n  ");
+    if (!answer.isEmpty())
+        text += "\n\n" + answer;
+    if (!live && !m_side.wrong().trimmed().isEmpty())
+        text += "\n\n" + m_side.wrong().trimmed();
+    m_sideLog->setPlainText(text);
+    m_sideLog->verticalScrollBar()->setValue(m_sideLog->verticalScrollBar()->maximum());
+    const QString step = m_side.doing();
+    m_sideDoing->setText(live ? (step.isEmpty() ? tr("Working…") : m_sideDoing->fontMetrics().elidedText(step, Qt::ElideRight, 200)) : QString());
 }
 
 bool ClaudePanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_ask && event->type() == QEvent::KeyPress) {
+    if ((watched == m_ask || watched == m_sideAsk) && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & Qt::ShiftModifier)) {
-            send();
+            watched == m_ask ? send() : sendSide();
             return true;
         }
     }
@@ -202,7 +265,7 @@ bool ClaudePanel::eventFilter(QObject *watched, QEvent *event)
 
 void ClaudePanel::typeIn()
 {
-    m_ask->setFocus();
+    (onSide() ? m_sideAsk : m_ask)->setFocus();
 }
 
 void ClaudePanel::send()
@@ -224,7 +287,6 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
     if (m_ask->toPlainText().trimmed() == m_asked)
         m_ask->clear();         // (a note that waited is asked while something else may be being typed)
     m_cwd = cwd;
-    m_doc = doc;
     m_stopped = false;
     m_send->setText(tr("Stop"));
     m_after->show();
@@ -236,9 +298,23 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
             m_session = m_kernel.claudeSession();
         show(items, false);
         m_before = said();
-        if (!m_stopped)
-            heard(m_asked, items, m_doc);       // (the heckler's own affair from here: nothing waits for it)
+        // what was asked and answered, kept for the side to be told: the last few turns of it
+        SideClaude::Turn turn;
+        turn.asked = m_asked;
+        for (const Kernel::Item &item : items) {
+            if (item.type == Kernel::Item::Text)
+                turn.said += item.text;
+            else if (item.type == Kernel::Item::Step)
+                turn.did += item.text;
+            else if (item.type == Kernel::Item::Error)
+                turn.said += "\n(went wrong: " + item.text.trimmed() + ")";
+        }
+        m_turns.append(turn);
+        while (m_turns.size() > 12)     // (it is handed fewer than that: see SideClaude::context)
+            m_turns.removeFirst();
+        m_unseen[0] = onSide();
         m_asked.clear();
+        nameTabs();
         m_send->setText(tr("Send"));
         m_after->hide();
         m_doing->clear();
@@ -256,6 +332,7 @@ void ClaudePanel::ask(const QString &text, const QString &doc, const QString &cw
             QTimer::singleShot(0, this, [this, next] { emit asking(next); });
         }
     });
+    nameTabs();
 }
 
 void ClaudePanel::stop()
@@ -414,13 +491,9 @@ void ClaudePanel::forget()
     m_doing->clear();
     for (const QString &file : made())
         remove(file);
-    m_heckler.stop();
     m_turns.clear();
-    m_remarks.clear();
-    m_unwritten.clear();
-    m_doc.clear();
-    m_hecklerSaid->clear();
-    m_hecklerSaid->hide();
+    m_unseen[0] = false;
+    forgetSide();               // (it was about that document too)
 }
 
 QStringList ClaudePanel::ideas(const QString &text)

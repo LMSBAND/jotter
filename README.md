@@ -356,7 +356,7 @@ Opening a document never runs anything; outputs are stored in the file.
 | `src/askpass.*` | Jotter as the askpass program of a cell's ssh, git and sudo -A |
 | `src/meme.*`, `data/meme_worker.py` | Insert > Meme: the words drawn on, the templates fetched |
 | `src/photo.*` | Insert > Photo; drawing and writing on a picture, kept as a layer beside it |
-| `src/claudepanel.*`, `src/heckler.*` | Claude in a window of its own; the heckler in its corner, which has no tools, and its sidelines |
+| `src/claudepanel.*`, `src/sideclaude.*` | Claude in a window of its own; a second one to ask on the side, which reads and changes nothing |
 | `src/mathtex.*`, `data/mathtext_worker.py` | formulas to images: LaTeX, or matplotlib where there is none |
 | `src/exporter.*`, `src/pdfhelper.cpp` | HTML and PDF export |
 | `src/mainwindow.*` | window, menus, files, crash recovery |
